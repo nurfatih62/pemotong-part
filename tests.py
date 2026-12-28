@@ -338,6 +338,19 @@ class TestPerbaikanBug(unittest.TestCase):
         self.assertEqual(r._parallel, 1)
         self.assertLessEqual(r.threads, 2)
 
+    def test_overlay_png_beralpha(self):
+        """Lapisan teks per part WAJIB PNG (BMP dari Qt 24-bit tanpa alpha -> gambar latar tertutup hitam)."""
+        from app.render import prepare_job
+        from app.state import ProjectState, compute_layout
+        s = ProjectState()
+        s.video_meta = {"duration": 20.0, "width": 1280, "height": 720, "fps_str": "30"}
+        s.count = 2
+        lay = compute_layout(s)
+        job = prepare_job(1, s, lay, str(Path(tempfile.gettempdir())))
+        self.assertTrue(job.ov_paths)
+        for p in job.ov_paths:
+            self.assertTrue(p.lower().endswith(".png"), p)
+
     def test_perf_batal_tidak_anggap_gagal(self):
         """stop() menandai semua slot selesai & `_canceling` SEBELUM proses dimatikan.
 

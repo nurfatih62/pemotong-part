@@ -285,14 +285,14 @@ class RenderManager(QObject):
         dur = max(0.001, seg[1] - seg[0])
 
         # lapisan transparan (teks + logo) digambar oleh Qt — pakai ulang bila sudah ada.
-        # disimpan sebagai BMP: ~3x lebih cepat ditulis daripada PNG dan ffmpeg
-        # membacanya sama saja (lapisan ini hanya file sementara per part).
+        # WAJIB PNG: Qt menulis BMP 24-bit (tanpa alpha) → area transparan jadi hitam
+        # dan menutupi gambar latar/video. Jangan ganti ke BMP demi kecepatan.
         ov_png = job.ov_paths[idx0] if idx0 < len(job.ov_paths) else os.path.join(
-            str(config.tmp_dir()), f"ov_{os.getpid()}_{abs(hash((sig, idx0))) % 10 ** 9}.bmp")
+            str(config.tmp_dir()), f"ov_{os.getpid()}_{abs(hash((sig, idx0))) % 10 ** 9}.png")
         if not (os.path.isfile(ov_png) and os.path.getsize(ov_png) > 0):
             logo = overlay.load_logo({"items": [{"kind": "image", "path": job.state.ov_path}]}) if job.state.ov_path else None
             ov_img = overlay.render_overlay_image(job.state, idx0, job.layout.n, logo)
-            if not ov_img.save(ov_png, "BMP"):
+            if not ov_img.save(ov_png, "PNG"):
                 self._part_fail(idx0, "Tidak bisa menyiapkan tulisan untuk part ini. Coba lagi.")
                 return
 
@@ -719,7 +719,7 @@ def prepare_job(project_id: int, state: ProjectState, layout: Layout, out_dir: s
     paths = [os.path.join(out_dir, part_filename(state, i + 1, n)) for i in range(n)]
     sigs = [render_signature(state, layout, i) for i in range(n)]
     tmp = str(config.tmp_dir())
-    ov_paths = [os.path.join(tmp, f"ov_{os.getpid()}_{abs(hash((project_id, sigs[i], i))) % 10 ** 9}.bmp")
+    ov_paths = [os.path.join(tmp, f"ov_{os.getpid()}_{abs(hash((project_id, sigs[i], i))) % 10 ** 9}.png")
                 for i in range(n)]
     job = RenderJob(project_id=project_id, state=state, layout=layout, out_dir=out_dir,
                     paths=paths, signatures=sigs, order=list(range(n)), ov_paths=ov_paths)

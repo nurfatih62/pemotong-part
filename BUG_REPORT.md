@@ -340,9 +340,10 @@ Hasil ukur sebelum → sesudah (mesin 12 logical CPU, AMD GPU + h264_amf, fixtur
   - libx264 `-preset medium` → `veryfast` (crf 20, maxrate/bufsize/profil sama); h264_amf `-quality balanced` → `speed`.
   - Gambar latar statis di-loop `-framerate 1` (bukan fps video) dan `hold = dur + 0,2` (bukan + 1,0) → filter graph
     jauh lebih ringan. Hasil ekspor tetap divalidasi (durasi, 1080×1920, audio, label part & "END").
-- [x] **PERF-04 — Lapisan teks disimpan sebagai BMP, bukan PNG** — `app/render.py`
-  - Menyimpan gambar ARGB 1080×1920 sebagai PNG ±100–150 ms per part; BMP ±33 ms dan dibaca FFmpeg sama saja.
-    File sementara ini dihapus setelah part selesai (seperti sebelumnya).
+- [ ] ~~**PERF-04 — Lapisan teks disimpan sebagai BMP, bukan PNG**~~ — **DIBATALKAN (BUG-61, salah)**
+  - BMP dari Qt ditulis 24-bit (bgr24, **tanpa alpha**) → semua area transparan menjadi hitam sehingga
+    gambar latar atas/bawah dan teks tertutup (hasil ekspor: video kecil di atas hitam, seperti laporan
+    pengguna). Dikembalikan ke PNG. Jangan ganti lagi demi kecepatan.
 - [x] **PERF-05 — Kurangi hitungan O(n) yang berulang tiap tick** — `app/main_window.py`, `app/widgets/preview.py`
   - `_on_render_progress`: total durasi & bagian selesai dihitung sekali (`_progress_base`/`_recalc_done_units`),
     dihitung ulang hanya saat ada part selesai — tidak lagi menjumlah semua segmen tiap tanda progres.
@@ -354,10 +355,28 @@ Hasil ukur sebelum → sesudah (mesin 12 logical CPU, AMD GPU + h264_amf, fixtur
     `seguisym.ttf`/`seguiemj.ttf` bila keluarga itu memang belum ada di sistem.
   - `QLineEdit` pertama turun dari ~600 ms menjadi <20 ms; biaya pemindaian glyph pengganti (✂ ↶ ▾ ✓) sekali jalan
     (~0,4 dtk) tetap ada karena Atkinson Hyperlegible tidak punya glyph itu.
-- [x] **Uji**: 19 unittest OK (15 lama + 4 baru: setelan encoder cepat, loop latar 1 fps, batas thread paralel,
-  batal tidak memulai part baru);
+- [x] **Uji**: 20 unittest OK (15 lama + 5 baru: setelan encoder cepat, loop latar 1 fps, batas thread paralel,
+  batal tidak memulai part baru, lapisan overlay ber-alpha/.png);
   probe: ekspor 8 part AMF & libx264, senyap, jeda/lanjut, batal (tanpa `.part.mp4` tersisa), lanjutkan; hasil ekspor
   diverifikasi (durasi 2,5 dtk/part, H.264 1080×1920 + AAC, teks/label part tampil).
+
+
+## 🆕 Laporan pengguna (putaran 7) — hasil ekspor gelap
+
+Tangkapan layar: hasil `Vlog1_S05E08_Part01.mp4` hanya menampilkan video kecil di tengah, sisanya hitam;
+pratinjau di aplikasi (langkah 5) normal (gambar latar + teks tampil).
+
+- [x] **BUG-61 — Hasil ekspor gelap: gambar latar & teks hilang** — REGRESI dari PERF-04
+  - Lokasi: `app/render.py` (`_start_part`, `prepare_job`) — lapisan teks disimpan `.bmp`.
+  - Sebab: `QImage.save(..., "BMP")` dari Qt menulis **24-bit (bgr24) tanpa alpha** (dicek `biBitCount=0x18`);
+    semua area transparan menjadi hitam sehingga menutupi gambar latar atas/bawah dan teks. Video tetap
+    terlihat karena di posisinya sendiri. Ciri file hasil: `pix_fmt=yuvj420p`, ukuran sangat kecil
+    (±146 KB untuk 5 dtk 1080×1920), latar hitam.
+  - Perbaikan: kembali ke PNG (ber-alpha). Ditambah uji regresi `test_overlay_png_beralpha`
+    (semua `job.ov_paths` harus `.png`). Render ulang proyek pengguna (mode image 2 latar, video 848×480)
+    sudah benar: gambar latar, teks "PART 1", label END, durasi 5 dtk/part.
+  - Catatan: `h264_amf`/`libx264`, `-framerate 1`, `-quality speed`, render paralel — semuanya diuji
+    terpisah dan **bukan** penyebabnya (hasil benar dengan semua setelan itu + PNG).
 
 
 ## Urutan perbaikan yang disarankan
@@ -444,6 +463,7 @@ Hasil ukur sebelum → sesudah (mesin 12 logical CPU, AMD GPU + h264_amf, fixtur
 | PERF-01 | selesai | 2026-12-28 | render paralel: 3 jalur (AMF, 3 thread) / 2 jalur (libx264, 5 thread) = logical-2 core; jeda/batal/ulang semua slot. Ekspor 8 part 8,93 → 4,28 dtk. |
 | PERF-02 | selesai | 2026-12-28 | `setup_async()`: uji encoder di thread latar → buka aplikasi 2,0 → 1,4 dtk. |
 | PERF-03 | selesai | 2026-12-28 | libx264 veryfast, AMF quality=speed, latar statis `-framerate 1`, hold dur+0,2. |
-| PERF-04 | selesai | 2026-12-28 | lapisan teks per part disimpan BMP (33 ms) bukan PNG (100–150 ms). |
+| PERF-04 | dibatalkan (BUG-61) | 2026-12-28 | BMP 24-bit tanpa alpha → gambar latar & teks tertutup hitam; dikembalikan ke PNG. |
 | PERF-05 | selesai | 2026-12-28 | cache progres/disk_usage/geometri overlay; tidak ada jumlah O(n) per tick. |
 | PERF-06 | selesai | 2026-12-28 | font: QSS tanpa font-family, register seguisym/seguiemj hanya bila perlu; QLineEdit pertama 600 → <20 ms. |
+| BUG-61 | selesai | 2026-12-28 | hasil ekspor gelap (regresi PERF-04): lapisan teks BMP tanpa alpha → kembali PNG; +uji `test_overlay_png_beralpha`. |
