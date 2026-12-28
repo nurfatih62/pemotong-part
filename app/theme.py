@@ -91,6 +91,10 @@ QPushButton#hdrBtn:hover { color: $ink; }
 QPushButton#hdrBtn:focus { color: $ink; background: $soft; border: 0; }
 QPushButton#hdrBtn[on="true"] { color: $ink; border-bottom: 4px solid $accent; padding-bottom: 4px; }
 QPushButton#hdrBtn:disabled { color: $disabled; }
+QPushButton#hdrBtn[narrow="true"] {
+    padding: 10px 5px 8px 5px; min-height: 34px; font-size: 15px;
+}
+QPushButton#hdrBtn[narrow="true"][on="true"] { padding-bottom: 4px; }
 QLabel#appTitle { font-size: 21px; font-weight: 700; padding: 14px 0; }
 QLabel#savedPill { font-size: 14px; border: 1px solid $line; border-radius: 12px; padding: 4px 12px; color: $ink; }
 
@@ -145,6 +149,7 @@ QPushButton#goBtn { background: $accent; border: 2px solid $accent; color: $on; 
 QPushButton#goBtn:hover { background: $accent_hover; border-color: $accent_hover; }
 QPushButton#goBtn:focus { background: $accent_hover; border-color: $ink; }
 QPushButton#secBtn { background: $paper; color: $ink; border: 2px solid $ink; min-width: 96px; padding: 6px 10px; }
+QPushButton#nudgeBtn { background: $paper; color: $ink; border: 2px solid $ink; min-width: 0; padding: 6px 4px; }
 QPushButton#yesBtn { background: $ink; border: 2px solid $ink; color: $paper; }
 
 QSlider { min-height: 34px; }

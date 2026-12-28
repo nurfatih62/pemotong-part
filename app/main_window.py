@@ -20,7 +20,7 @@ from .render import RenderManager, RenderJob, prepare_job, parts_to_render, frie
 from .state import (BY_MODES, MAX_PARTS, ProjectState, Layout, caption_text, clock, compute_layout,
                     estimate_bytes, has_video, human_duration, human_size, is_pristine,
                     move_cut, output_dir, output_root, part_filename, safe_title, snap_cuts_to_silence,
-                    title_lines, total_duration)
+                    split_sig, title_lines, total_duration)
 from .widgets import controls, dialogs
 from .widgets.export_view import ExportView
 from .widgets.history import HistoryPage
@@ -505,6 +505,16 @@ class MainWindow(QMainWindow):
         self._sync_state_from_ui()
         self._track()
         self._refresh_after_change()
+        # kalau jumlah/cara membagi berubah saat "Potong saat suara jeda" aktif,
+        # titik potong baru dihitung lalu digeser lagi ke jeda suara terdekat
+        if self.state.silence and hasattr(self, "_silence_timer"):
+            try:
+                key = split_sig(self.state)
+                if key != getattr(self, "_silence_sig", key):
+                    self._silence_sig = key
+                    self._silence_timer.start()
+            except Exception:
+                pass
 
     def _sync_state_from_ui(self):
         L = self.left_col
@@ -672,6 +682,7 @@ class MainWindow(QMainWindow):
             self._title_touched = True
         # batas jumlah part & titik manual lama tidak berlaku lagi
         s.cuts = None
+        s.cuts_sig = ""
         s.part = 1
         self._silence_cache = None
         # hasil render proyek ini hanya berlaku untuk video yang sama; kalau ganti
@@ -845,6 +856,7 @@ class MainWindow(QMainWindow):
     def _on_silence_toggled(self, on: bool):
         self.state.silence = bool(on)
         if on:
+            self._silence_sig = split_sig(self.state)
             self._silence_timer.start()
         else:
             self._silence_timer.stop()
@@ -901,11 +913,13 @@ class MainWindow(QMainWindow):
             self.left_col.set_note("Titik potong sudah di dekat jeda suara.")
             return
         s.cuts = new
+        s.cuts_sig = split_sig(s)
         self._on_user_change()
         self.left_col.set_note(f"{moved} titik potong digeser ke jeda suara terdekat.")
 
     def _reset_manual_cuts(self):
         self.state.cuts = None
+        self.state.cuts_sig = ""
         self._on_user_change()
         self.left_col.set_note("Titik potong kembali otomatis.")
 
@@ -1499,6 +1513,15 @@ class MainWindow(QMainWindow):
         self.silent_btn.setText("🔇" if narrow else "Senyap")
         self.saved_lbl.setVisible(not narrow)
         self.app_title.setText("✂" if narrow else "✂ Pemotong Part")
+        # tombol header lebih rapat di jendela sempit supaya tidak saling tumpang tindih
+        for b in (self.undo_btn, self.redo_btn, self.tab_edit, self.tab_hist,
+                  self.theme_btn, self.silent_btn):
+            b.setProperty("narrow", "true" if narrow else "false")
+            b.style().unpolish(b)
+            b.style().polish(b)
+        self.header.layout().setContentsMargins(12 if narrow else 20, 0,
+                                                12 if narrow else 20, 0)
+        self.header.layout().setSpacing(2 if narrow else 6)
         lay = self.page_edit.layout()
         if lay is None:
             return
@@ -1508,11 +1531,11 @@ class MainWindow(QMainWindow):
             # kolom: langkah (scroll) di atas, preview di tengah, lalu panel
             self.preview_panel.setParent(self.page_edit)
             lay.setDirection(QBoxLayout.Direction.TopToBottom)
-            lay.addWidget(self.left_col)
-            lay.addWidget(self.preview_panel)
+            lay.addWidget(self.left_col, 1)
+            lay.addWidget(self.preview_panel, 0)
             self.left_col.setMinimumWidth(0)
             self.left_col.setMaximumWidth(16777215)
-            self.preview_panel.setMinimumHeight(260)
+            self.preview_panel.setMinimumHeight(200)
             self.preview_panel.setMaximumHeight(16777215)
         else:
             self.preview_panel.setParent(self.page_edit)

@@ -4,7 +4,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QColorDialog, QFrame, QHBoxLayout, QLabel, QPushButton,
-                               QSlider, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 
 def label(text: str = "", obj: str = "", wrap: bool = True, parent=None) -> QLabel:
@@ -102,6 +102,51 @@ class Check(QPushButton):
         p.drawText(44, 0, self.width() - 46, self.height(),
                    int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft |
                        Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere), self._text)
+        p.end()
+
+
+class WrapButton(QPushButton):
+    """Tombol kecil yang teksnya boleh turun baris (untuk layar sempit)."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self._text = text
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setAccessibleName(text)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.setMinimumHeight(44)
+
+    def text(self) -> str:
+        return self._text
+
+    def setText(self, t: str):
+        self._text = t
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self) -> QSize:
+        fm = self.fontMetrics()
+        return QSize(fm.horizontalAdvance(self._text) + 16, max(44, fm.height() + 22))
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(120, 44)
+
+    def paintEvent(self, ev):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pal = self.palette()
+        enabled = self.isEnabled()
+        col = pal.buttonText().color()
+        if not enabled:
+            col = pal.color(pal.ColorGroup.Disabled, pal.ColorRole.ButtonText)
+        r = self.rect().adjusted(4, 2, -4, -2)
+        flags = (int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter |
+                     Qt.TextFlag.TextWordWrap | Qt.TextFlag.TextWrapAnywhere))
+        p.setPen(col)
+        p.setFont(self.font())
+        p.drawText(r, flags, self._text)
         p.end()
 
 

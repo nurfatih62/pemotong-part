@@ -585,18 +585,18 @@ class StepsPanel(QWidget):
         row.setSpacing(8)
         def mk(text, dx, dy, name):
             b = QPushButton(text, self.nudge_box)
-            b.setObjectName("secBtn")
+            b.setObjectName("nudgeBtn")
             b.setMinimumHeight(44)
             b.setMinimumWidth(56)
+            b.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             b.setAccessibleName(name)
             b.clicked.connect(lambda _=False, ddx=dx, ddy=dy: self._nudge(ddx, ddy))
-            row.addWidget(b)
+            row.addWidget(b, 1)
             return b
         mk("↑", 0, -1, "Geser ke atas")
         mk("↓", 0, 1, "Geser ke bawah")
         mk("←", -1, 0, "Geser ke kiri")
         mk("→", 1, 0, "Geser ke kanan")
-        row.addStretch(1)
         self.nudge_box.setMinimumWidth(0)
         self.nudge_box.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         nl.addLayout(row)
@@ -1029,7 +1029,7 @@ class StepsPanel(QWidget):
         if hasattr(self, "manual_reset_btn"):
             return
         page = self.pages[1]
-        b = QPushButton("Hapus titik manual (kembali ke pembagian otomatis)", page)
+        b = controls.WrapButton("Hapus titik manual (kembali ke pembagian otomatis)", page)
         b.setObjectName("delBtn")
         b.setMinimumHeight(44)
         b.setCursor(Qt.CursorShape.PointingHandCursor)

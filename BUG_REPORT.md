@@ -226,6 +226,47 @@ Lima masalah dari tangkapan layar pengguna setelah perbaikan putaran 1.
   - Perbaikan: set properti `on` (gaya `hdrBtn[on="true"]`) saat init dan saat toggle.
 
 
+---
+
+## 🆕 Laporan pengguna (putaran 3) — jendela sempit
+
+Tangkapan layar jendela sempit (~400 px): judul, angka jumlah part, tombol "+" dan
+"Hapus titik manual…" terpotong di kanan; tombol panah saling tumpuk; angka jumlah part
+tidak mengubah hasil bila titik potong manual pernah dibuat.
+
+- [x] **BUG-55 — Ganti jumlah part tidak berpengaruh bila titik potong manual ada** — TERKONFIRMASI
+  - Lokasi: `app/state.py` (`split_sig`, `compute_layout`, field baru `cuts_sig`), `app/main_window.py` (`_snap_cuts`, `_reset_manual_cuts`, `_set_video`, `_on_silence_toggled`, `_on_user_change`)
+  - Gejala: kotak "Mau dibagi jadi berapa part?" menunjukkan 5, tetapi info tetap
+    "Ada 33 part dengan titik potong yang sudah digeser manual" — angka diubah, hasil tidak berubah.
+  - Akar: titik potong manual (`state.cuts`) selalu menang atas pengaturan jumlah part.
+  - Perbaikan: `cuts_sig` menyimpan pengaturan pembagi saat titik manual dibuat. Bila `by`/`count`/`dur`/`overlap`
+    berubah, titik manual dibuang dan pembagian otomatis dipakai lagi. Bila "Potong saat suara jeda" aktif,
+    titik potong baru langsung digeser lagi ke jeda suara terdekat. Proyek lama tanpa `cuts_sig` tetap memakai
+    titik manualnya. +uji regresi.
+
+- [x] **BUG-56 — Teks/angka terpotong di jendela sempit (400 px)** — TERKONFIRMASI
+  - Lokasi: `app/widgets/steps.py` (`_ensure_manual_reset`), `app/widgets/controls.py` (`WrapButton` baru)
+  - Gejala: judul "Mau dibagi jadi berapa…" dan tombol "+" terpotong; tombol
+    "Hapus titik manual (kembali ke pembagian otomatis)" terpotong di kanan.
+  - Akar: tombol teks panjang (min. lebar 448 px) memaksa isi kolom jadi 496 px > viewport 388 px,
+    sementara scroll horizontal dimatikan → seluruh isi terpotong di kanan.
+  - Perbaikan: `WrapButton` (teks boleh turun baris, `sizePolicy Ignored`) untuk tombol hapus titik manual.
+    Lebar isi kembali 388 px, tanpa scroll horizontal.
+
+- [x] **BUG-57 — Tombol panah (geser halus) saling tumpuk di jendela sempit** — TERKONFIRMASI
+  - Lokasi: `app/widgets/steps.py` (baris `nudge_box`), `app/theme.py` (`QPushButton#nudgeBtn`)
+  - Gejala: 4 tombol ↑ ↓ ← → di langkah 4 tampak bertumpuk (borders silang) pada lebar 400 px.
+  - Akar: `secBtn` punya `min-width: 96px` → 4×120 px + spasi = 504 px di kolom 340 px.
+  - Perbaikan: object name `nudgeBtn` (min-width 0) + stretch 1 → 4 tombol sama lebar (79 px) tanpa tumpuk.
+
+- [x] **BUG-58 — Tombol header saling tumpuk di jendela sempit** — TERKONFIRMASI
+  - Lokasi: `app/main_window.py` (`_apply_narrow`), `app/theme.py` (`hdrBtn[narrow="true"]`)
+  - Gejala: pada lebar ~400 px tombol "Buat", "Riwayat", "Mode gelap", "Senyap" terpotong/tumpuk.
+  - Akar: lebar minimum header 455 px > lebar jendela 400 px (padding + font tetap).
+  - Perbaikan: properti `narrow` → padding 5 px & font 15 px, margin header 12 px, spacing 2 px
+    (min. lebar header jadi 310 px). Langkah (left_col) diberi stretch 1, preview min-height 200 px.
+
+
 ## Urutan perbaikan yang disarankan
 
 1. BUG-01 (mode latar) — 1 baris, sudah teruji.
@@ -301,3 +342,7 @@ Lima masalah dari tangkapan layar pengguna setelah perbaikan putaran 1.
 | BUG-52 | selesai | 2026-12-28 | step 5: `cap_btn` stretch 0, `new_btn` stretch 1; `secBtn` padding 6px 10px → "Mulai video baru" tidak terpotong. |
 | BUG-53 | selesai | 2026-12-28 | `_open_project_info`: `pid = int(info.get("id") or 0)` → Buka/Lanjutkan dari Riwayat tidak crash. |
 | BUG-54 | selesai | 2026-12-28 | `silent_btn` set properti `on` saat init & toggle → terlihat aktif. |
+| BUG-55 | selesai | 2026-12-28 | `cuts_sig` + `split_sig`: titik manual dibuang bila jumlah/cara/lama/sambungan diubah; re-snap bila "suara jeda" aktif; +uji regresi. |
+| BUG-56 | selesai | 2026-12-28 | `WrapButton` untuk "Hapus titik manual…" → isi kolom tidak lagi melebar 496 px (terpotong) di jendela sempit. |
+| BUG-57 | selesai | 2026-12-28 | tombol panah pakai object name `nudgeBtn` (min-width 0) + stretch 1 → 4 tombol sama lebar, tidak tumpuk. |
+| BUG-58 | selesai | 2026-12-28 | `hdrBtn[narrow="true"]` (padding 5, font 15) + margin header 12 + spacing 2 → header muat di 400 px. |

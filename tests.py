@@ -239,6 +239,33 @@ class TestPerbaikanBug(unittest.TestCase):
         self.assertEqual((spec2["w"], spec2["h"]), (1080, 1920))
 
 
+    def test_cuts_dropped_when_split_changes(self):
+        """Titik potong manual tidak berlaku lagi bila jumlah part / cara membagi diubah."""
+        from app.state import ProjectState, compute_layout, split_sig
+        s = ProjectState()
+        s.video_meta = {"duration": 20.0}
+        s.count = 3
+        lay = compute_layout(s)
+        self.assertEqual(lay.n, 3)
+        s.cuts = list(lay.cuts)
+        s.cuts_sig = split_sig(s)
+        lay2 = compute_layout(s)
+        self.assertTrue(lay2.manual)
+        self.assertEqual(lay2.n, 3)
+        # pengguna mengubah jumlah part -> titik manual dibuang, pembagian otomatis
+        s.count = 5
+        lay3 = compute_layout(s)
+        self.assertFalse(lay3.manual)
+        self.assertEqual(lay3.n, 5)
+        self.assertIsNone(s.cuts)
+        # pengaturan sama tetap memakai titik manual
+        s.cuts = [4.0, 11.0]
+        s.cuts_sig = split_sig(s)
+        s2 = ProjectState.from_dict(s.to_dict())
+        lay4 = compute_layout(s2)
+        self.assertTrue(lay4.manual)
+        self.assertEqual(lay4.n, 3)
+
 if __name__ == "__main__":
     import json
     unittest.main()

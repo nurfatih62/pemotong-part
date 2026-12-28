@@ -136,6 +136,7 @@ class ProjectState:
     overlap: int = 0
     silence: bool = False
     cuts: Optional[list] = None          # titik potong manual (detik), tanpa 0 dan durasi total
+    cuts_sig: str = ""                   # pengaturan pembagi saat titik manual dibuat
     # --- langkah 3: latar ---
     mode: str = "blur"
     color: str = "#000000"
@@ -203,6 +204,7 @@ class ProjectState:
             s.cuts = vals if len(vals) == len(cuts) and len(vals) > 0 else None
         else:
             s.cuts = None
+        s.cuts_sig = _as_str(d.get("cuts_sig", ""), "", 80)
         s.mode = _as_choice(d.get("mode"), BG_MODES, s.mode)
         s.color = _as_hex(d.get("color"), s.color)
         s.img_count = 2 if _as_int(d.get("img_count", 1), 1) == 2 else 1
@@ -320,6 +322,11 @@ class Layout:
     clamped: bool = False
 
 
+def split_sig(state: ProjectState) -> str:
+    """Penanda pengaturan pembagi: jumlah part / cara / lama / sambungan."""
+    return f"{state.by}|{int(state.count)}|{int(state.dur)}|{int(state.overlap)}"
+
+
 def compute_layout(state: ProjectState, meta: Optional[dict] = None) -> Layout:
     """Hitung pembagian part. `meta` bisa menimpa info video (dipakai saat memuat proyek)."""
     total = FALLBACK_DURATION
@@ -331,6 +338,10 @@ def compute_layout(state: ProjectState, meta: Optional[dict] = None) -> Layout:
 
     manual = False
     clamped = False
+    # titik manual hanya berlaku untuk pengaturan pembagi yang sama; kalau jumlah part /
+    # cara membagi / lama tiap part / sambungan diubah, pembagian kembali otomatis
+    if state.cuts and state.cuts_sig and state.cuts_sig != split_sig(state):
+        state.cuts = None
     if state.cuts:
         eps = 1e-3
         cuts = sorted(_clamp(float(c), eps, total - eps) for c in state.cuts)
