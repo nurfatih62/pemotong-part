@@ -140,6 +140,7 @@ class MainWindow(QMainWindow):
         self.silent_btn.setObjectName("hdrBtn")
         self.silent_btn.setCheckable(True)
         self.silent_btn.setChecked(self.silent)
+        self.silent_btn.setProperty("on", "true" if self.silent else "false")
         self.silent_btn.setToolTip("Mode senyap: pakai lebih sedikit core supaya kipas tidak berisik")
         self.silent_btn.setAccessibleName("Mode senyap")
         for b in (self.undo_btn, self.redo_btn, self.tab_edit, self.tab_hist, self.theme_btn, self.silent_btn):
@@ -284,6 +285,9 @@ class MainWindow(QMainWindow):
 
     def _on_silent_toggled(self, on: bool):
         self.silent = bool(on)
+        self.silent_btn.setProperty("on", "true" if self.silent else "false")
+        self.silent_btn.style().unpolish(self.silent_btn)
+        self.silent_btn.style().polish(self.silent_btn)
         try:
             self.db.meta_set("silent", "1" if self.silent else "0")
         except Exception:
@@ -385,6 +389,8 @@ class MainWindow(QMainWindow):
         if self.state.part < 1:
             self.state.part = 1
         self.left_col.load(self.state)
+        # info langkah 2 ("Video akan dibagi jadi N part...") butuh layout terbaru
+        self.left_col.refresh(self.state, self.layout)
         self.left_col.show_step(self.state.step)
         self.preview_panel.set_safe_visible(bool(self.state.safe) and self.state.step == 4)
         self._refresh_step_extras()
@@ -1285,6 +1291,7 @@ class MainWindow(QMainWindow):
         self.overlay.start("Membuka proyek…", info.get("title") or "", cancellable=False)
         self.overlay.set_progress(30.0)
         QApplication.processEvents()
+        pid = int(info.get("id") or 0)
         try:
             data = json.loads(info.get("state_json") or "{}")
         except json.JSONDecodeError:

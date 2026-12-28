@@ -179,6 +179,53 @@ Dipakai sebagai TODO perbaikan. Centang `[x]` bila sudah diperbaiki & diuji.
 
 ---
 
+---
+
+## 🆕 Laporan pengguna (putaran 2)
+
+Lima masalah dari tangkapan layar pengguna setelah perbaikan putaran 1.
+
+- [x] **BUG-49 — Strip part di bawah preview kosong (part "hilang")** — TERKONFIRMASI
+  - Lokasi: `app/widgets/preview.py` (`PartStrip._rebuild`)
+  - Gejala: kotak daftar part (Part 1, Part 2, …) di bawah preview tidak tampil — area strip kosong.
+  - Akar: `QListWidget` anak dibuat ulang (`setParent(None)` lalu `QListWidget(self)`) tetapi tidak pernah
+    dipanggil `show()`, sehingga tetap tersembunyi (flag hidden eksplisit).
+  - Perbaikan: `self._list.show()` / `self._grid.show()` di `_rebuild` setelah daftar dibuat.
+
+- [x] **BUG-50 — Info "Video akan dibagi jadi N part…" hilang di langkah 2** — TERKONFIRMASI
+  - Lokasi: `app/main_window.py` (`_refresh_all`), `app/widgets/steps.py` (`load` memanggil `refresh(s, None)`)
+  - Gejala: setelah pindah langkah / refresh, teks info di langkah 2 (dan "Titik potong sudah di dekat jeda suara")
+    tidak muncul sama sekali.
+  - Akar: `load()` memanggil `refresh(s, None)` sehingga cabang `layout is not None` tidak pernah jalan saat
+    `_refresh_all`.
+  - Perbaikan: `_refresh_all` memanggil `self.left_col.refresh(self.state, self.layout)` setelah `load()`.
+
+- [x] **BUG-51 — Mode "Horizontal saja": teks di preview gepeng (stretched)** — TERKONFIRMASI
+  - Lokasi: `app/widgets/preview.py` (`PreviewCanvas.set_content`, `to_small`)
+  - Gejala: pada mode horizontal (1920x1080), teks/logo di preview tampak tertarik horizontal/gepeng.
+  - Akar: kanvas kecil preview selalu 108x192 (potret), padahal spec kanvas output 1920x1080 → rasio beda.
+  - Perbaikan: untuk mode `none`, kanvas kecil memakai 192x108 (rasio sama 16:9). Uji regresi ditambahkan.
+
+- [x] **BUG-52 — "Mulai video baru" terpotong (tombol tidak bisa dipakai)** — TERKONFIRMASI
+  - Lokasi: `app/widgets/steps.py` (`_build_step5`), `app/theme.py` (`QPushButton#secBtn`)
+  - Gejala: tombol "Mulai video baru" di langkah 5 terpotong ("Mulai video ban") sehingga sulit diklik.
+  - Akar: dua tombol di satu baris dengan stretch 1:1 di kolom selebar 338 px; teks 151 px + padding 24 + border
+    4 = 179 px > 165 px yang didapat.
+  - Perbaikan: `cap_btn` stretch 0, `new_btn` stretch 1; padding `secBtn` dikurangi jadi `6px 10px`.
+
+- [x] **BUG-53 — Membuka proyek dari Riwayat / "Lanjutkan" crash (`NameError: pid`)** — TERKONFIRMASI
+  - Lokasi: `app/main_window.py` (`_open_project_info`)
+  - Gejala: klik "Buka" atau "Lanjutkan" pada kartu di Riwayat → Traceback `NameError: name 'pid' is not defined`.
+  - Akar: `_open_project_info(info)` tidak punya parameter `pid`, tetapi memakai `pid` di
+    `if self.project_id is not None and self.project_id != pid`.
+  - Perbaikan: `pid = int(info.get("id") or 0)` di awal fungsi.
+
+- [x] **BUG-54 — Tombol "Senyap" tidak menunjukkan status aktif** — TERKONFIRMASI
+  - Lokasi: `app/main_window.py` (`silent_btn` init, `_on_silent_toggled`)
+  - Gejala: tombol header "Senyap" tidak terlihat beda saat aktif.
+  - Perbaikan: set properti `on` (gaya `hdrBtn[on="true"]`) saat init dan saat toggle.
+
+
 ## Urutan perbaikan yang disarankan
 
 1. BUG-01 (mode latar) — 1 baris, sudah teruji.
@@ -248,4 +295,9 @@ Dipakai sebagai TODO perbaikan. Centang `[x]` bila sudah diperbaiki & diuji.
 | BUG-46 | ok (tanpa perubahan) | 2026-12-28 | catatan saja. |
 | BUG-47 | ok (tanpa perubahan) | 2026-12-28 | desain, OK. |
 | BUG-48 | ok (tanpa perubahan) | 2026-12-28 | desain, OK. |
-
+| BUG-49 | selesai | 2026-12-28 | `PartStrip._rebuild`: `show()` untuk `_list`/`_grid` (sebelumnya tersembunyi → strip kosong). |
+| BUG-50 | selesai | 2026-12-28 | `_refresh_all` panggil `left_col.refresh(state, layout)` setelah `load` → info langkah 2 tampil. |
+| BUG-51 | selesai | 2026-12-28 | preview mode horizontal pakai kanvas kecil 192x108 (rasio 16:9) → teks tidak gepeng; +uji regresi. |
+| BUG-52 | selesai | 2026-12-28 | step 5: `cap_btn` stretch 0, `new_btn` stretch 1; `secBtn` padding 6px 10px → "Mulai video baru" tidak terpotong. |
+| BUG-53 | selesai | 2026-12-28 | `_open_project_info`: `pid = int(info.get("id") or 0)` → Buka/Lanjutkan dari Riwayat tidak crash. |
+| BUG-54 | selesai | 2026-12-28 | `silent_btn` set properti `on` saat init & toggle → terlihat aktif. |

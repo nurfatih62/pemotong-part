@@ -144,7 +144,7 @@ QPushButton#linkBtn:focus, QPushButton#delBtn:focus { color: $ink; background: $
 QPushButton#goBtn { background: $accent; border: 2px solid $accent; color: $on; min-width: 110px; }
 QPushButton#goBtn:hover { background: $accent_hover; border-color: $accent_hover; }
 QPushButton#goBtn:focus { background: $accent_hover; border-color: $ink; }
-QPushButton#secBtn { background: $paper; color: $ink; border: 2px solid $ink; min-width: 96px; }
+QPushButton#secBtn { background: $paper; color: $ink; border: 2px solid $ink; min-width: 96px; padding: 6px 10px; }
 QPushButton#yesBtn { background: $ink; border: 2px solid $ink; color: $paper; }
 
 QSlider { min-height: 34px; }

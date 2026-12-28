@@ -162,9 +162,14 @@ class PreviewCanvas(QWidget):
 
     # ----------------------------------------------------------------- data
     def set_content(self, state: ProjectState, idx0: int, n: int, frame_img: QImage | None):
-        w, h = SIZES
         spec = overlay_spec(state, idx0, n)
         self.full = state.mode == "none"
+        # kanvas kecil harus punya rasio yang sama dengan kanvas output
+        # (vertikal 9:16, horizontal 16:9) supaya teks tidak gepeng
+        if self.full:
+            w, h = SIZES[1], SIZES[0]
+        else:
+            w, h = SIZES
         self.spec = to_small(spec, w, h)
         self.safe = bool(state.safe) and not self.full
         self.no_video = not (state.video_path and state.video_meta.get("duration", 0) > 0)
@@ -581,12 +586,14 @@ class PartStrip(QWidget):
         if self._mode == "strip":
             self._list = self._make_list(False)
             self._list.setCurrentRow(current)
+            self._list.show()
             self._h = 88
         elif self._mode == "list":
             self._grid = self._make_list(True)
             rows = min(5, max(1, (self.n + 11) // 12))
             self._h = 32 * rows + 4 * rows + 16
             self._grid.setCurrentRow(current)
+            self._grid.show()
         else:
             self._h = 0
         self.setFixedHeight(self._h)

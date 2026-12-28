@@ -217,6 +217,28 @@ class TestPerbaikanBug(unittest.TestCase):
         self.assertEqual(output_dir(s).name, "Video")
 
 
+    def test_preview_small_aspect(self):
+        """Preview kecil harus mengikuti rasio kanvas output (vertikal 9:16, horizontal 16:9)."""
+        from app.widgets.preview import to_small
+        from app.state import ProjectState, overlay_spec
+        s = ProjectState()
+        s.title = "Uji"
+        s.mode = "none"
+        spec = overlay_spec(s, 0, 3)
+        self.assertEqual((spec["w"], spec["h"]), (1920, 1080))
+        small = to_small(spec, 192, 108)
+        self.assertEqual((small["w"], small["h"]), (192, 108))
+        # rasio teks harus sama dengan rasio kanvas
+        k = 192 / 1920
+        for it in small["items"]:
+            if it["kind"] == "text":
+                self.assertAlmostEqual(it["px"], spec["items"][0]["px"] * k, places=6)
+                break
+        s.mode = "blur"
+        spec2 = overlay_spec(s, 0, 3)
+        self.assertEqual((spec2["w"], spec2["h"]), (1080, 1920))
+
+
 if __name__ == "__main__":
     import json
     unittest.main()

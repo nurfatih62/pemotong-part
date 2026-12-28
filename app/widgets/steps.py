@@ -751,7 +751,7 @@ class StepsPanel(QWidget):
         self.new_btn.setMinimumHeight(52)
         self.new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_btn.clicked.connect(self.newClicked.emit)
-        row.addWidget(self.cap_btn, 1)
+        row.addWidget(self.cap_btn, 0)
         row.addWidget(self.new_btn, 1)
         pl.addLayout(row)
 
