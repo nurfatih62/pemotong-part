@@ -239,6 +239,24 @@ class TestPerbaikanBug(unittest.TestCase):
         self.assertEqual((spec2["w"], spec2["h"]), (1080, 1920))
 
 
+    def test_legacy_cuts_without_sig_dropped(self):
+        """Proyek lama (titik manual tanpa cuts_sig) → pakai jumlah part yang tersimpan."""
+        from app.state import ProjectState, compute_layout
+        d = ProjectState().to_dict()
+        d["count"] = 4
+        d["cuts"] = [60.0, 120.0, 180.0]   # 4 part manual tanpa penanda pengaturan
+        d["cuts_sig"] = ""
+        s = ProjectState.from_dict(d)
+        self.assertIsNone(s.cuts)
+        lay = compute_layout(s)
+        self.assertFalse(lay.manual)
+        self.assertEqual(lay.n, 4)
+        # titik manual yang punya penanda pengaturan cocok tetap dipakai
+        d["cuts_sig"] = "n|4|60|0"
+        s2 = ProjectState.from_dict(d)
+        self.assertEqual(len(s2.cuts or []), 3)
+        self.assertTrue(compute_layout(s2).manual)
+
     def test_cuts_dropped_when_split_changes(self):
         """Titik potong manual tidak berlaku lagi bila jumlah part / cara membagi diubah."""
         from app.state import ProjectState, compute_layout, split_sig

@@ -286,6 +286,24 @@ bingkai tipis #555, dan bisa digeser ke samping bila part tidak muat.
     (seperti `overflow-x:auto`), tinggi item menyesuaikan.
 
 
+---
+
+## 🆕 Laporan pengguna (putaran 5) — proyek lama & jumlah part
+
+Tangkapan layar: kotak "Mau dibagi jadi berapa part?" = 4, tetapi info masih
+"Ada 33 part dengan titik potong yang sudah digeser manual", strip tetap daftar 33 nomor.
+
+- [x] **BUG-60 — Proyek lama (tanpa `cuts_sig`) tetap memakai 33 titik manual walau jumlah part diubah** — TERKONFIRMASI
+  - Lokasi: `app/state.py` (`ProjectState.from_dict`), `app/main_window.py` (`_resume_silence_after_load`)
+  - Gejala: proyek yang dibuat sebelum field `cuts_sig` ada menyimpan `count` (mis. 4) beserta 32 titik potong
+    dengan `cuts_sig = ""`. Aturan "buang titik manual bila pengaturan berubah" dilewati untuk
+    `cuts_sig` kosong → jumlah part yang diubah tidak pernah berefek.
+  - Perbaikan: saat memuat proyek lama (ada `cuts` tapi `cuts_sig` kosong), titik manual itu dibuang sehingga
+    pembagian otomatis mengikuti `count`/`by` yang tersimpan (4 → 4 part → strip film, bukan grid 33).
+    (`cuts_sig` yang cocok tetap memakai titik manual.) Bila "Potong saat suara jeda" aktif dan titiknya hilang,
+    `_resume_silence_after_load` langsung menghitung ulang titik ke jeda suara terdekat. +uji regresi.
+
+
 ## Urutan perbaikan yang disarankan
 
 1. BUG-01 (mode latar) — 1 baris, sudah teruji.
@@ -366,3 +384,4 @@ bingkai tipis #555, dan bisa digeser ke samping bila part tidak muat.
 | BUG-57 | selesai | 2026-12-28 | tombol panah pakai object name `nudgeBtn` (min-width 0) + stretch 1 → 4 tombol sama lebar, tidak tumpuk. |
 | BUG-58 | selesai | 2026-12-28 | `hdrBtn[narrow="true"]` (padding 5, font 15) + margin header 12 + spacing 2 → header muat di 400 px. |
 | BUG-59 | selesai | 2026-12-28 | strip film: perforasi #fff7 + bingkai #555 + ✂ di garis potong + part terpilih putih + scroll samping tipis (mockup `#tl`). |
+| BUG-60 | selesai | 2026-12-28 | proyek lama tanpa `cuts_sig`: titik manual dibuang saat muat → jumlah part yang tampil dipakai; `_resume_silence_after_load` untuk "suara jeda". |

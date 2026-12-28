@@ -853,6 +853,16 @@ class MainWindow(QMainWindow):
         self._queue_save()
 
     # ============================================================== silence
+    def _resume_silence_after_load(self):
+        """Proyek dengan "Potong saat suara jeda" aktif tapi titiknya hilang (proyek lama):
+        hitung ulang titik potong ke jeda suara terdekat."""
+        s = self.state
+        if not s.silence or s.cuts or not has_video(s):
+            return
+        self._silence_sig = split_sig(s)
+        if hasattr(self, "_silence_timer"):
+            self._silence_timer.start()
+
     def _on_silence_toggled(self, on: bool):
         self.state.silence = bool(on)
         if on:
@@ -1352,6 +1362,7 @@ class MainWindow(QMainWindow):
         self._show_page("edit")
         self._go_step(st.step)
         self._show_page("edit")
+        self._resume_silence_after_load()
         if not meta_ok and st.video_path:
             self.left_col.set_note("Proyek dibuka. Video aslinya tidak ditemukan — pilih ulang filenya.")
             self._check_video_file()
@@ -1627,6 +1638,7 @@ class MainWindow(QMainWindow):
             # minimize/restore tidak boleh me-reset teks/daftar yang sedang dipilih.
             self._refresh_all()
             self._show_page("edit")
+            self._resume_silence_after_load()
         if self.project_id is not None and not getattr(self, "_shown_note_once", False):
             self._shown_note_once = True
             st = self.state

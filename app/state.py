@@ -205,6 +205,11 @@ class ProjectState:
         else:
             s.cuts = None
         s.cuts_sig = _as_str(d.get("cuts_sig", ""), "", 80)
+        # Proyek versi lama (sebelum ada cuts_sig) tidak menyimpan pengaturan pembagi
+        # saat titik manual dibuat — bisa jadi kotak jumlah part sudah diubah tapi
+        # titik lama tetap menang. Buang titiknya supaya jumlah part yang tampil dipakai.
+        if s.cuts and not s.cuts_sig:
+            s.cuts = None
         s.mode = _as_choice(d.get("mode"), BG_MODES, s.mode)
         s.color = _as_hex(d.get("color"), s.color)
         s.img_count = 2 if _as_int(d.get("img_count", 1), 1) == 2 else 1
@@ -340,8 +345,9 @@ def compute_layout(state: ProjectState, meta: Optional[dict] = None) -> Layout:
     clamped = False
     # titik manual hanya berlaku untuk pengaturan pembagi yang sama; kalau jumlah part /
     # cara membagi / lama tiap part / sambungan diubah, pembagian kembali otomatis
-    if state.cuts and state.cuts_sig and state.cuts_sig != split_sig(state):
+    if state.cuts and state.cuts_sig != split_sig(state):
         state.cuts = None
+        state.cuts_sig = ""
     if state.cuts:
         eps = 1e-3
         cuts = sorted(_clamp(float(c), eps, total - eps) for c in state.cuts)
