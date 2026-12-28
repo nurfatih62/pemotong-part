@@ -445,34 +445,29 @@ class PreviewCanvas(QWidget):
 
 # --------------------------------------------------------------- strip part
 class _PartDelegate(QStyledItemDelegate):
-    """Menggambar kotak part: garis gunting putus-putus, nama part, waktu, tanda selesai."""
+    """Menggambar kotak part ala strip film: garis gunting putus-putus + ikon ✂,
+    nama part, waktu, tanda selesai. Part terpilih: latar putih, tulisan hitam."""
 
     def paint(self, p: QPainter, opt, index):
         row = index.row()
-        lst = index.model().parent() if hasattr(index.model(), "parent") else None
-        strip = getattr(opt.widget, "strip_ref", None)
         n = index.data(Qt.ItemDataRole.UserRole + 2) or 1
         text = index.data(Qt.ItemDataRole.DisplayRole) or ""
         status = index.data(Qt.ItemDataRole.UserRole + 1) or ""
         r = QRectF(opt.rect)
         sel = bool(opt.state & QStyle.StateFlag.State_Selected)
-        pal = theme.current()
-        bg = QColor(pal["accent"]) if sel else QColor("#2a2a2a")
-        fg = QColor(pal["on"]) if sel else QColor("#ffffff")
+        bg = QColor("#ffffff") if sel else QColor("#2a2a2a")
+        fg = QColor("#000000") if sel else QColor("#ffffff")
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.fillRect(r, bg)
+        # garis gunting (putus-putus) di antara part; ikon ✂ digambar PartStrip di atasnya
         if row > 0:
-            pen = QPen(QColor("#ffffff"))
+            x = r.left() + 1.5
+            pen = QPen(QColor("#000000") if sel else QColor("#ffffff"))
             pen.setStyle(Qt.PenStyle.DashLine)
             pen.setWidthF(3.0)
             p.setPen(pen)
-            p.drawLine(QPointF(r.left() + 1, r.top()), QPointF(r.left() + 1, r.bottom()))
-            f = QFont(p.font())
-            f.setPixelSize(16)
-            p.setFont(f)
-            p.setPen(QColor("#ffffff"))
-            p.drawText(QPointF(r.left() - 8, r.top() - 2), "✂")
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
         f = QFont(p.font())
         f.setPixelSize(15)
         f.setBold(False)
@@ -538,7 +533,9 @@ class PartStrip(QWidget):
         lst.setResizeMode(QListWidget.ResizeMode.Adjust if grid else QListWidget.ResizeMode.Fixed)
         lst.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         lst.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # strip film boleh digeser ke samping bila part tidak muat (seperti overflow-x:auto di mockup)
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if not grid
+                                          else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lst.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if grid else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         lst.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         lst.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -554,7 +551,15 @@ class PartStrip(QWidget):
         else:
             d = _PartDelegate(lst)
             lst.setItemDelegate(d)
-            lst.setStyleSheet("QListWidget#partList{background:#000000;border:1px solid #555555;}")
+            lst.setStyleSheet(
+                "QListWidget#partList{background:transparent;border:0;outline:0;}"
+                "QListWidget#partList::item{border:0;padding:0;}"
+                "QListWidget#partList QScrollBar:horizontal{height:8px;background:#000000;margin:0;}"
+                "QListWidget#partList QScrollBar::handle:horizontal{background:#777777;min-width:24px;border-radius:4px;}"
+                "QListWidget#partList QScrollBar::add-line:horizontal,"
+                "QListWidget#partList QScrollBar::sub-line:horizontal{width:0;}"
+                "QListWidget#partList QScrollBar::add-page:horizontal,"
+                "QListWidget#partList QScrollBar::sub-page:horizontal{background:transparent;}")
         for i in range(self.n):
             if grid:
                 it = QListWidgetItem(str(i + 1))
@@ -630,15 +635,74 @@ class PartStrip(QWidget):
             if self._grid is not None:
                 it.setText(str(i + 1))
 
+    # jarak dalam strip film (meniru #tl di mockup: padding 17px 6px)
+    _PAD_X = 6
+    _PAD_Y = 17
+
+    _SCROLLBAR_H = 8
+
+    def _strip_item_h(self) -> int:
+        """Tinggi kotak part di dalam strip (tanpa scrollbar)."""
+        return max(24, self._h - 2 * self._PAD_Y)
+
+    def _strip_scroll_h(self) -> int:
+        """Tinggi scrollbar samping bila part tidak muat (seperti overflow-x:auto)."""
+        w = self.width()
+        inner_w = max(1, w - 2 * self._PAD_X)
+        iw = max(104, inner_w // max(1, self.n))
+        return self._SCROLLBAR_H if iw * max(1, self.n) > inner_w else 0
+
     def _layout_children(self):
         w = self.width()
         if self._list is not None:
-            iw = max(104, w // max(1, self.n))
-            self._list.setGeometry(0, 0, w, self._h)
+            inner_w = max(1, w - 2 * self._PAD_X)
+            iw = max(104, inner_w // max(1, self.n))
+            scroll_h = self._strip_scroll_h()
+            item_h = self._strip_item_h() - scroll_h
+            self._list.setGeometry(self._PAD_X, self._PAD_Y, inner_w, item_h + scroll_h)
             for i in range(self._list.count()):
-                self._list.item(i).setSizeHint(QSize(iw, 64))
+                self._list.item(i).setSizeHint(QSize(iw, item_h))
+            self.update()
         elif self._grid is not None:
             self._grid.setGeometry(0, 0, w, self._h)
+
+    # ------------------------------------------------------------ gambar film
+    def paintEvent(self, ev):
+        """Strip film: bingkai hitam bertepi perforasi (kotak-kotak) + ikon ✂ di titik potong."""
+        if self._mode != "strip":
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        w, h = self.width(), self.height()
+        p.fillRect(0, 0, w, h, QColor("#000000"))
+        # tepi perforasi atas & bawah: 8px nyala, 10px mati (repeating-linear-gradient #fff7)
+        perf = QColor(255, 255, 255, 119)  # #fff7
+        x = self._PAD_X
+        while x < w - self._PAD_X:
+            bw = min(8, w - self._PAD_X - x)
+            if bw > 0:
+                p.fillRect(x, 5, bw, 5, perf)
+                p.fillRect(x, h - 10, bw, 5, perf)
+            x += 18
+        # bingkai tipis #555
+        p.setPen(QPen(QColor("#555555"), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(0, 0, w - 1, h - 1)
+        # ikon ✂ di atas tiap garis potong
+        if self._list is not None and self.n > 1:
+            f = QFont(self.font())
+            f.setPixelSize(16)
+            p.setFont(f)
+            p.setPen(QColor("#ffffff"))
+            for i in range(1, self.n):
+                it = self._list.item(i)
+                if it is None:
+                    continue
+                rect = self._list.visualItemRect(it)
+                cx = self._list.x() + rect.left()
+                p.drawText(QRectF(cx - 10, self._PAD_Y - 19, 20, 18),
+                           int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom), "✂")
+        p.end()
 
     def sizeHint(self) -> QSize:
         return QSize(520, self._h)

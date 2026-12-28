@@ -267,6 +267,25 @@ tidak mengubah hasil bila titik potong manual pernah dibuat.
     (min. lebar header jadi 310 px). Langkah (left_col) diberi stretch 1, preview min-height 200 px.
 
 
+---
+
+## 🆕 Laporan pengguna (putaran 4) — tampilan strip part
+
+Dari tangkapan layar: strip part di bawah preview masih kotak-kotak datar; yang diminta adalah
+tampilan strip film seperti mockup `Pemotong Part.html` (`#tl`): tepi perforasi kotak-kotak di atas-bawah,
+garis gunting putus-putus 3px + ikon ✂ di tiap titik potong, part terpilih putih (tulisan hitam),
+bingkai tipis #555, dan bisa digeser ke samping bila part tidak muat.
+
+- [x] **BUG-59 — Strip part belum bergaya strip film seperti mockup** — TERKONFIRMASI
+  - Lokasi: `app/widgets/preview.py` (`_PartDelegate.paint`, `PartStrip.paintEvent`, `_layout_children`, `_make_list`)
+  - Gejala: kotak part tampak datar (tanpa perforasi film, tanpa ikon ✂ di atas garis potong, part terpilih memakai warna aksen).
+  - Akar: delegate hanya menggambar kotak + garis putus-putus; bingkai/perforasi mockup tidak pernah diimplementasikan.
+  - Perbaikan: `PartStrip.paintEvent` menggambar bingkai hitam #555 + perforasi `#fff7` (8px nyala / 10px mati, y=5 & y=h-10)
+    + ikon ✂ di atas tiap garis potong; item di-inset padding 17px/6px seperti `#tl`; part terpilih putih, tulisan hitam;
+    garis potong hitam di atas part putih supaya tetap terlihat; scrollbar samping tipis gelap (8px) muncul bila part tidak muat
+    (seperti `overflow-x:auto`), tinggi item menyesuaikan.
+
+
 ## Urutan perbaikan yang disarankan
 
 1. BUG-01 (mode latar) — 1 baris, sudah teruji.
@@ -346,3 +365,4 @@ tidak mengubah hasil bila titik potong manual pernah dibuat.
 | BUG-56 | selesai | 2026-12-28 | `WrapButton` untuk "Hapus titik manual…" → isi kolom tidak lagi melebar 496 px (terpotong) di jendela sempit. |
 | BUG-57 | selesai | 2026-12-28 | tombol panah pakai object name `nudgeBtn` (min-width 0) + stretch 1 → 4 tombol sama lebar, tidak tumpuk. |
 | BUG-58 | selesai | 2026-12-28 | `hdrBtn[narrow="true"]` (padding 5, font 15) + margin header 12 + spacing 2 → header muat di 400 px. |
+| BUG-59 | selesai | 2026-12-28 | strip film: perforasi #fff7 + bingkai #555 + ✂ di garis potong + part terpilih putih + scroll samping tipis (mockup `#tl`). |
