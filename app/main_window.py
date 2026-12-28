@@ -83,7 +83,7 @@ class MainWindow(QMainWindow):
         # QSS (yang memasang font) baru aktif setelah jendela ada -> pasang ulang
         # perataan spinbox supaya angka tetap di tengah
         self._fix_spin_alignment()
-        self.render.setup()
+        self.render.setup()          # cepat bila setup_async() sudah berjalan
         self.render.encoderReady.connect(self._on_encoder)
         self.render.progress.connect(self._on_render_progress)
         self.render.partStarted.connect(self._on_render_part_started)
@@ -402,13 +402,21 @@ class MainWindow(QMainWindow):
         """Teks yang bergantung pada data lain (mis. info ruang disk, catatan part)."""
         L = self.left_col
         s = self.state
-        # ruang disk di langkah 5
+        # ruang disk di langkah 5 (cache 2 detik: disk_usage tiap perubahan itu murah
+        # tapi tetap memanggil OS; cukup diperbarui sesekali)
         try:
             target = output_root(s)
-            probe = target
-            while not probe.exists() and probe.parent != probe:
-                probe = probe.parent
-            free = shutil.disk_usage(str(probe)).free
+            now = time.monotonic()
+            key = str(target)
+            cached = getattr(self, "_disk_cache", None)
+            if cached is not None and cached[0] == key and now - cached[1] < 2.0:
+                free = cached[2]
+            else:
+                probe = target
+                while not probe.exists() and probe.parent != probe:
+                    probe = probe.parent
+                free = shutil.disk_usage(str(probe)).free
+                self._disk_cache = (key, now, free)
             need = estimate_bytes(self.layout.segments)
             if free < need:
                 L.set_space_text(f"Ruang penyimpanan hampir habis: tersisa {human_size(free)}, "
@@ -1044,6 +1052,10 @@ class MainWindow(QMainWindow):
         self._export_active = True
         self._skip_parts = skip_parts
         self._last_pct = 0.0
+        # cache hitungan persen (segmen & bagian selesai) — dihitung ulang saat ada part selesai
+        self._prog_job = None
+        self._prog_segs = None
+        self._prog_done = None
         self.render.silent_mode = self.silent
         self.render._update_threads()
         self.export_view.reset()
@@ -1076,11 +1088,15 @@ class MainWindow(QMainWindow):
         st.selected = ""
         if not (0 <= idx0 < len(lay.segments)):
             return
-        # gambar contoh untuk latar buram
+        # gambar contoh untuk latar buram (jangan ulangi permintaan yang sama —
+        # saat beberapa part berjalan paralel, partStarted bisa datang beruntun)
         seg = lay.segments[idx0]
         if self.render.ffmpeg_ready and js.video_path:
-            self.render.request_preview_frame(js.video_path,
-                                              seg[0] + min(0.5, max(0.0, (seg[1] - seg[0]) / 3)))
+            key = (js.video_path, round(seg[0] + min(0.5, max(0.0, (seg[1] - seg[0]) / 3)), 2))
+            if getattr(self, "_last_preview_req", None) != key:
+                self._last_preview_req = key
+                self.render.request_preview_frame(js.video_path,
+                                                  seg[0] + min(0.5, max(0.0, (seg[1] - seg[0]) / 3)))
         self.export_view.preview.update_content(st, lay, idx0)
         self.export_view.preview.set_part(seg[0], seg[1])
         self.export_view.preview.strip.clear_rendered()
@@ -1104,21 +1120,48 @@ class MainWindow(QMainWindow):
         self.export_view.preview.strip.set_current(idx0)
         self._show_export_part(idx0)
 
+    def _progress_base(self):
+        """Bagian total durasi yang sudah selesai/dilewati (cache, dihitung ulang saat
+        ada part selesai/skip — bukan tiap tick progres)."""
+        job = self._export_job
+        if job is None:
+            return 0.0, 1.0, []
+        lay = job.layout
+        segs = getattr(self, "_prog_segs", None)
+        if segs is None or self._prog_job is not job:
+            segs = [max(0.0, e - s) for s, e in lay.segments]
+            self._prog_segs = segs
+            self._prog_job = job
+            self._prog_total = sum(segs) or 1.0
+        return 0.0, getattr(self, "_prog_total", 1.0) or 1.0, segs
+
+    def _recalc_done_units(self):
+        """Hitung ulang durasi part yang sudah jadi/dilewati (dipanggil sesekali saja)."""
+        job = self._export_job
+        if job is None:
+            return 0.0
+        _, _, segs = self._progress_base()
+        skip = set(getattr(self, "_skip_parts", []) or [])
+        done = 0.0
+        for i, d in enumerate(segs):
+            if (i + 1) in skip:
+                done += d
+            elif i + 1 in self.renders and self.renders[i + 1].get("status") == "ok":
+                done += d
+        self._prog_done = done
+        return done
+
     def _on_render_progress(self, part_no: int, n: int, frac: float):
         if not self._export_active or self._export_job is None:
             return
-        # persen keseluruhan dihitung ulang dari bagian part yang selesai + pecahan part ini
-        lay = self._job_layout()
-        total = sum(max(0.0, e - s) for s, e in lay.segments) or 1.0
-        done = 0.0
-        for i, (s, e) in enumerate(lay.segments):
-            if i + 1 in getattr(self, "_skip_parts", []):
-                done += max(0.0, e - s)
-            elif i + 1 in self.renders and self.renders[i + 1].get("status") == "ok":
-                done += max(0.0, e - s)
+        _, total, segs = self._progress_base()
         idx0 = part_no - 1
-        seg_dur = max(0.0, lay.segments[idx0][1] - lay.segments[idx0][0])
-        pct = 100.0 * (done + frac * seg_dur) / total
+        if not (0 <= idx0 < len(segs)):
+            return
+        done = getattr(self, "_prog_done", None)
+        if done is None:
+            done = self._recalc_done_units()
+        pct = 100.0 * (done + frac * segs[idx0]) / total
         pct = max(getattr(self, "_last_pct", 0.0), min(100.0, pct))
         self._last_pct = pct
         self.export_view.set_progress(pct)
@@ -1149,6 +1192,7 @@ class MainWindow(QMainWindow):
             pass
         if status == "fail":
             self._export_failed.append(part_no)
+        self._recalc_done_units()
         # hitung selesai
         done = sum(1 for r in self.renders.values() if r.get("status") == "ok")
         try:

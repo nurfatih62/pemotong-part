@@ -304,6 +304,62 @@ Tangkapan layar: kotak "Mau dibagi jadi berapa part?" = 4, tetapi info masih
     `_resume_silence_after_load` langsung menghitung ulang titik ke jeda suara terdekat. +uji regresi.
 
 
+---
+
+## 🆕 Putaran 6 — performa & logika (permintaan pengguna: "tingkatkan peforma dan logika nya agar lebih cepat")
+
+Hasil ukur sebelum → sesudah (mesin 12 logical CPU, AMD GPU + h264_amf, fixture 20 dtk 720p30):
+
+| Bagian | Sebelum | Sesudah |
+|---|---|---|
+| Waktu buka aplikasi (sampai jendela tampil) | ~2,0 dtk | ~1,4 dtk |
+| Ekspor 8 part (AMF) | 8,93 dtk | 4,28 dtk |
+| Ekspor 8 part (libx264, tanpa AMD) | ~15 dtk (medium, serial) | 8,72 dtk (veryfast, 2 jalur) |
+| Lanjutkan 2 part tersisa | seri | 2,19 dtk (paralel) |
+| Pindah part (`_on_user_change`) | 10–15 ms | 5–9 ms |
+| Simpan lapisan teks per part | PNG 100–153 ms | BMP ~33 ms |
+
+- [x] **PERF-01 — Render beberapa part sekaligus (paralel)** — `app/render.py`
+  - Tiap part memanggil FFmpeg sendiri (~0,35 dtk biaya mulai proses) sehingga seri terasa lambat.
+  - Kini `_slots` menyimpan beberapa proses FFmpeg yang berjalan bersama: `_run_next()` mengisi sampai
+    `_parallel` slot; saat satu selesai (`_proc_finished`) slot diisi part berikutnya (QTimer 10 ms).
+  - Batas aman PRD tetap: sisakan 2 core → `budget = logical - 2`, `threads = budget // paralel`
+    (h264_amf: 3 jalur × 3 thread = 9; libx264: 2 jalur × 5 thread = 10). Mode senyap: 1 jalur, `threads ≤ 2`
+    (semua proses di-prioritaskan di bawah normal seperti sebelumnya).
+  - Jeda (`toggle_pause`) dan batal (`stop`) kini berlaku untuk semua slot; part yang gagal AMF → pindah ke
+    libx264 dan part itu diulang; `finished(failed)` tetap sama. Progres keseluruhan menjumlah posisi semua slot
+    (`_emit_overall`, `_eta_seconds`) dan bilangan bulat throughput menghitung jumlah jalur paralel.
+  - `stop()` menandai semua slot selesai + `_canceling` **sebelum** proses dimatikan: sinyal `finished` dari proses
+    yang di-kill bisa datang langsung di dalam `_kill_proc` (`waitForFinished`) — dulu itu dianggap part gagal lalu
+    memulai part baru di tengah pembatalan (status berakhir "done", bukan "canceled"). +uji regresi.
+- [x] **PERF-02 — Uji encoder tidak lagi menahan jendela** — `app/render.py` (`setup_async`), `main.py`, `app/main_window.py`
+  - `detect_encoder()` menjalankan FFmpeg (~0,3 dtk) di thread latar saat aplikasi mulai; `setup()` (dipanggil
+    `MainWindow`) langsung kembali. Hasil dikirim lewat sinyal `_encoder_probe_done` → `encoderReady`.
+  - Selama menunggu, encoder bawaan libx264 (jalur fallback biasa tetap jalan bila part mulai sebelum hasil tiba).
+- [x] **PERF-03 — Encoder & filter lebih ringan** — `app/ffmpeg_utils.py`
+  - libx264 `-preset medium` → `veryfast` (crf 20, maxrate/bufsize/profil sama); h264_amf `-quality balanced` → `speed`.
+  - Gambar latar statis di-loop `-framerate 1` (bukan fps video) dan `hold = dur + 0,2` (bukan + 1,0) → filter graph
+    jauh lebih ringan. Hasil ekspor tetap divalidasi (durasi, 1080×1920, audio, label part & "END").
+- [x] **PERF-04 — Lapisan teks disimpan sebagai BMP, bukan PNG** — `app/render.py`
+  - Menyimpan gambar ARGB 1080×1920 sebagai PNG ±100–150 ms per part; BMP ±33 ms dan dibaca FFmpeg sama saja.
+    File sementara ini dihapus setelah part selesai (seperti sebelumnya).
+- [x] **PERF-05 — Kurangi hitungan O(n) yang berulang tiap tick** — `app/main_window.py`, `app/widgets/preview.py`
+  - `_on_render_progress`: total durasi & bagian selesai dihitung sekali (`_progress_base`/`_recalc_done_units`),
+    dihitung ulang hanya saat ada part selesai — tidak lagi menjumlah semua segmen tiap tanda progres.
+  - `_refresh_step_extras`: `shutil.disk_usage` di-cache 2 detik per folder tujuan.
+  - `PreviewCanvas.paintEvent`: `overlay.item_geometry` (QFontMetricsF + boundingRect) di-cache dengan kunci isi spec.
+  - `_show_export_part`: permintaan gambar contoh yang sama tidak dikirim dua kali (saat part mulai beruntun/paralel).
+- [x] **PERF-06 — Font & tema: hindari pemindaian font pengganti berulang** — `app/theme.py`, `app/fonts.py`
+  - QSS tidak lagi memasang `font-family` (cukup `QFont` aplikasi satu keluarga) dan `register_fonts` hanya menambah
+    `seguisym.ttf`/`seguiemj.ttf` bila keluarga itu memang belum ada di sistem.
+  - `QLineEdit` pertama turun dari ~600 ms menjadi <20 ms; biaya pemindaian glyph pengganti (✂ ↶ ▾ ✓) sekali jalan
+    (~0,4 dtk) tetap ada karena Atkinson Hyperlegible tidak punya glyph itu.
+- [x] **Uji**: 19 unittest OK (15 lama + 4 baru: setelan encoder cepat, loop latar 1 fps, batas thread paralel,
+  batal tidak memulai part baru);
+  probe: ekspor 8 part AMF & libx264, senyap, jeda/lanjut, batal (tanpa `.part.mp4` tersisa), lanjutkan; hasil ekspor
+  diverifikasi (durasi 2,5 dtk/part, H.264 1080×1920 + AAC, teks/label part tampil).
+
+
 ## Urutan perbaikan yang disarankan
 
 1. BUG-01 (mode latar) — 1 baris, sudah teruji.
@@ -385,3 +441,9 @@ Tangkapan layar: kotak "Mau dibagi jadi berapa part?" = 4, tetapi info masih
 | BUG-58 | selesai | 2026-12-28 | `hdrBtn[narrow="true"]` (padding 5, font 15) + margin header 12 + spacing 2 → header muat di 400 px. |
 | BUG-59 | selesai | 2026-12-28 | strip film: perforasi #fff7 + bingkai #555 + ✂ di garis potong + part terpilih putih + scroll samping tipis (mockup `#tl`). |
 | BUG-60 | selesai | 2026-12-28 | proyek lama tanpa `cuts_sig`: titik manual dibuang saat muat → jumlah part yang tampil dipakai; `_resume_silence_after_load` untuk "suara jeda". |
+| PERF-01 | selesai | 2026-12-28 | render paralel: 3 jalur (AMF, 3 thread) / 2 jalur (libx264, 5 thread) = logical-2 core; jeda/batal/ulang semua slot. Ekspor 8 part 8,93 → 4,28 dtk. |
+| PERF-02 | selesai | 2026-12-28 | `setup_async()`: uji encoder di thread latar → buka aplikasi 2,0 → 1,4 dtk. |
+| PERF-03 | selesai | 2026-12-28 | libx264 veryfast, AMF quality=speed, latar statis `-framerate 1`, hold dur+0,2. |
+| PERF-04 | selesai | 2026-12-28 | lapisan teks per part disimpan BMP (33 ms) bukan PNG (100–150 ms). |
+| PERF-05 | selesai | 2026-12-28 | cache progres/disk_usage/geometri overlay; tidak ada jumlah O(n) per tick. |
+| PERF-06 | selesai | 2026-12-28 | font: QSS tanpa font-family, register seguisym/seguiemj hanya bila perlu; QLineEdit pertama 600 → <20 ms. |

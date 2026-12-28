@@ -284,6 +284,106 @@ class TestPerbaikanBug(unittest.TestCase):
         self.assertTrue(lay4.manual)
         self.assertEqual(lay4.n, 3)
 
+    def test_perf_encoder_args_cepat(self):
+        """Encoder memakai setelan cepat: libx264 veryfast, AMD quality=speed."""
+        x = fu.encoder_args("libx264", 4)
+        self.assertIn("veryfast", x)
+        a = fu.encoder_args("h264_amf", 4)
+        self.assertIn("speed", a)
+        # batas bitrate & profil tetap sama seperti sebelumnya
+        self.assertIn("8M", x)
+        self.assertIn("high", x)
+
+    def test_perf_latar_gambar_statisl(self):
+        """Gambar latar statis di-loop 1 fps (bukan fps video) dan hold dekat durasi."""
+        from app.state import ProjectState, compute_layout
+        s = ProjectState()
+        s.video_meta = {"duration": 20.0, "width": 1280, "height": 720, "fps_str": "30"}
+        s.count = 4
+        s.mode = "image"
+        td = Path(os.environ.get("PEMOTONG_TEST_DIR") or (Path(tempfile.gettempdir()) / "pemotong_part_test"))
+        s.bg_image = str(td / "bg_top.png")
+        s.bg_image2 = str(td / "bg_bottom.png")
+        s.img_count = 2
+        lay = compute_layout(s)
+        args = fu.build_render_args("ffmpeg", s, lay.segments[0], 0, lay.n,
+                                    "ov.png", "out.mp4", "libx264", 4)
+        # semua loop gambar latar memakai 1 fps
+        n_loop = args.count("-loop")
+        self.assertGreaterEqual(n_loop, 1)
+        framerates = [args[i + 1] for i, a in enumerate(args) if a == "-framerate"]
+        self.assertTrue(framerates and all(f == "1" for f in framerates))
+        # hold tidak lagi durasi + 1 detik
+        dur = lay.segments[0][1] - lay.segments[0][0]
+        holds = [float(args[i + 1]) for i, a in enumerate(args) if a == "-t"]
+        self.assertTrue(any(abs(h - dur) < 0.5 for h in holds))
+
+    def test_perf_parallel_threads(self):
+        """Mode paralel: total thread tetap <= jumlah core - 2; mode senyap 1 jalur."""
+        from app.render import RenderManager
+        import psutil
+        r = RenderManager()
+        logical = psutil.cpu_count(logical=True) or os.cpu_count() or 4
+        r.silent_mode = False
+        r.encoder = "h264_amf"
+        r._update_threads()
+        self.assertGreaterEqual(r._parallel, 1)
+        self.assertLessEqual(r.threads * r._parallel, max(1, logical - 2))
+        r.encoder = "libx264"
+        r._update_threads()
+        self.assertGreaterEqual(r._parallel, 1)
+        self.assertLessEqual(r.threads * r._parallel, max(1, logical - 2))
+        r.silent_mode = True
+        r._update_threads()
+        self.assertEqual(r._parallel, 1)
+        self.assertLessEqual(r.threads, 2)
+
+    def test_perf_batal_tidak_anggap_gagal(self):
+        """stop() menandai semua slot selesai & `_canceling` SEBELUM proses dimatikan.
+
+        Sinyal `finished` dari proses yang di-kill bisa datang langsung di dalam
+        `_kill_proc` (waitForFinished). Dulu itu dianggap part gagal lalu memulai
+        part baru di tengah pembatalan.
+        """
+        from app.render import RenderManager, RenderJob, _Slot
+        from app.state import ProjectState, Layout
+        r = RenderManager()
+        lay = Layout(n=2, cuts=[1.0], segments=[(0.0, 1.0), (1.0, 2.0)], total=2.0)
+        job = RenderJob(project_id=1, state=ProjectState(), layout=lay, out_dir="",
+                        paths=["a.mp4", "b.mp4"], signatures=["s1", "s2"],
+                        order=[0, 1], ov_paths=["", ""])
+        r.job = job
+        r._set_status("running")
+        events = []
+        r.partFinished.connect(lambda *a: events.append(("fin",) + a))
+        r.partStarted.connect(lambda *a: events.append(("start",) + a))
+
+        class FakeProc:
+            def processId(self): return 0
+            def kill(self): pass
+            def waitForFinished(self, ms=0): return True
+            def deleteLater(self): pass
+
+        sl = _Slot(idx0=0, out="a.mp4", sig="s1", tmp="a.mp4.part.mp4", dur=1.0,
+                   proc=FakeProc(), t0=0.0)
+        r._slots = {0: sl}
+        r._cur = 0
+        r._cur_dur = 1.0
+        r._cur_tmp = sl.tmp
+        r._proc = sl.proc
+        r.stop()
+        # 1) slot ditandai selesai, daftar slot kosong, status dibatalkan
+        self.assertTrue(sl.done)
+        self.assertEqual(r._slots, {})
+        self.assertEqual(r.status, "canceled")
+        # 2) tidak ada part yang dianggap gagal / tidak ada part baru dimulai
+        self.assertEqual(events, [])
+        self.assertEqual(job.order, [])
+        # 3) sinyal finished yang datang terlambat diabaikan
+        r._proc_finished(sl, -1, None)
+        self.assertEqual(events, [])
+        self.assertEqual(r.status, "canceled")
+
 if __name__ == "__main__":
     import json
     unittest.main()

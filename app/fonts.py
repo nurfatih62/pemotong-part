@@ -45,8 +45,18 @@ def register_fonts() -> str:
             p = windir / fn
             if p.exists():
                 QFontDatabase.addApplicationFont(str(p))
-    # font tanda baca/simbol (✂ ✓ ↶ ▸) supaya tidak muncul kotak kosong
-    for fn in ("seguisym.ttf", "seguiemj.ttf"):
+    # font tanda baca/simbol (✂ ✓ ↶ ▸) supaya tidak muncul kotak kosong.
+    # Di Windows font ini sudah terpasang di sistem dan otomatis dipakai sebagai
+    # font fallback Qt; mendaftarkannya lagi lewat addApplicationFont membuat Qt
+    # memindai font cadangan saat widget teks pertama dibuat (~0,2 detik lebih
+    # lambat saat aplikasi dibuka). Jadi hanya didaftarkan bila memang belum ada.
+    try:
+        have = set(QFontDatabase.families())
+    except Exception:
+        have = set()
+    for fam, fn in (("Segoe UI Symbol", "seguisym.ttf"), ("Segoe UI Emoji", "seguiemj.ttf")):
+        if fam in have:
+            continue
         p = windir / fn
         if p.exists():
             QFontDatabase.addApplicationFont(str(p))

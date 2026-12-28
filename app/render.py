@@ -44,6 +44,21 @@ def set_below_normal(pid: int) -> bool:
 
 
 @dataclass
+class _Slot:
+    """Satu proses FFmpeg yang sedang berjalan (bisa beberapa sekaligus)."""
+    idx0: int
+    out: str
+    sig: str
+    tmp: str
+    dur: float
+    proc: QProcess
+    pos: float = 0.0
+    t0: float = 0.0
+    stderr: str = ""
+    done: bool = False
+    paused: bool = False
+
+@dataclass
 class RenderJob:
     """Daftar part yang perlu dirender."""
     project_id: int
@@ -65,6 +80,7 @@ class RenderManager(QObject):
     finished = Signal(list)                   # daftar part yang gagal (nomor 1..n)
     stateChanged = Signal(str)                # idle|running|paused|canceled|done
     encoderReady = Signal(str)                # h264_amf / libx264
+    _encoder_probe_done = Signal(str)          # hasil uji encoder dari thread latar
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -74,6 +90,8 @@ class RenderManager(QObject):
         self.threads = 4
         self.silent_mode = False
         self._proc: QProcess | None = None
+        self._slots: dict[int, "_Slot"] = {}
+        self._parallel = 1
         self._cur: int | None = None
         self._cur_dur = 0.0
         self._cur_tmp = ""
@@ -100,17 +118,74 @@ class RenderManager(QObject):
         self._decode_timer.setInterval(180)
         self._decode_timer.timeout.connect(self._decode_tick)
         self._decoding = False
+        self._encoder_probed = False
+        self._encoder_done_cb = None
+        self._encoder_thread = None
+        self._async_encoder = ""
+        self._encoder_probe_done.connect(self._async_encoder_done)
 
     # ---------------------------------------------------------------- setup
     def setup(self) -> bool:
-        """Cari FFmpeg dan pilih encoder. True jika siap."""
+        """Cari FFmpeg dan pilih encoder. True jika siap.
+
+        Pengecekan encoder AMD (h264_amf) menjalankan FFmpeg sekali (~0,3 detik).
+        Saat aplikasi dibuka, itu tidak perlu menahan tampilan: kalau `setup()` sudah
+        pernah memilih encoder (atau ffmpeg sudah terdeteksi), pakai hasil itu.
+        """
         self.ffmpeg = config.ffmpeg_path() or ""
         if not self.ffmpeg:
             return False
+        if self._encoder_probed or self._encoder_thread is not None:
+            self._update_threads()
+            return True
         self.encoder = fu.detect_encoder(self.ffmpeg)
+        self._encoder_probed = True
         self.encoderReady.emit(self.encoder)
         self._update_threads()
         return True
+
+    def setup_async(self, on_done=None) -> None:
+        """Cari FFmpeg lalu uji encoder di thread latar, supaya pembukaan aplikasi
+        tidak menunggu 0,3 detik. Selama menunggu, encoder default (libx264) dipakai —
+        part yang dirender sangat awal lalu terselesaikan lewat jalur fallback biasa."""
+        self.ffmpeg = config.ffmpeg_path() or ""
+        if not self.ffmpeg:
+            return
+        self._update_threads()
+        if self._encoder_probed:
+            if on_done is not None:
+                on_done(self.encoder)
+            return
+
+        if on_done is not None:
+            self._encoder_done_cb = on_done
+
+        def work():
+            enc = fu.detect_encoder(self.ffmpeg)
+            self._async_encoder = enc
+            try:
+                self._encoder_probe_done.emit(enc)
+            except Exception:
+                pass
+
+        import threading
+        t = threading.Thread(target=work, daemon=True)
+        self._encoder_thread = t
+        t.start()
+
+    def _async_encoder_done(self, enc: str = ""):
+        enc = enc or getattr(self, "_async_encoder", "") or "libx264"
+        self.encoder = enc
+        self._encoder_probed = True
+        self._update_threads()
+        self.encoderReady.emit(enc)
+        cb = getattr(self, "_encoder_done_cb", None)
+        if cb is not None:
+            self._encoder_done_cb = None
+            try:
+                cb(enc)
+            except Exception:
+                pass
 
     def _update_threads(self):
         try:
@@ -118,10 +193,20 @@ class RenderManager(QObject):
             logical = psutil.cpu_count(logical=True) or 4
         except Exception:
             logical = os.cpu_count() or 4
+        budget = max(1, logical - 2)          # sisakan 2 core untuk sistem/tampilan
         if self.silent_mode:
+            self._parallel = 1
             self.threads = max(1, min(2, logical - 2))
+            return
+        # Jalankan beberapa part sekaligus supaya startup FFmpeg tiap part yang
+        # ~0,35 detik tidak menumpuk. Encoder AMD (GPU) paling untung 3 jalur;
+        # libx264 (CPU) 2 jalur. Total thread tetap dibatasi sisa 2 core.
+        if self.encoder == "h264_amf":
+            par = 3 if budget >= 3 else 1
         else:
-            self.threads = max(1, logical - 2)
+            par = 2 if budget >= 2 else 1
+        self._parallel = par
+        self.threads = max(1, budget // par)
 
     @property
     def ffmpeg_ready(self) -> bool:
@@ -152,6 +237,7 @@ class RenderManager(QObject):
         self._canceling = False
         self._paused = False
         self._pos = 0.0
+        self._slots = {}
         self._decode_timer.stop()
         self._decoding = False
         n = job.layout.n
@@ -166,30 +252,27 @@ class RenderManager(QObject):
         self._run_next()
 
     def _run_next(self):
+        """Isi jalur kerja kosong dengan part berikutnya (bisa beberapa sekaligus)."""
         job = self.job
         if job is None or self._canceling:
             return
-        self._cur = None
-        self._cur_tmp = ""
-        while job.order:
+        if not self._slots:
+            self._cur = None
+            self._cur_tmp = ""
+        while job.order and len(self._slots) < max(1, self._parallel):
             idx0 = job.order.pop(0)
-            part_no = idx0 + 1
             out = job.paths[idx0]
             sig = job.signatures[idx0]
             self._start_part(idx0, out, sig)
-            return
-        self._finish_all()
+        if not self._slots and not job.order:
+            self._finish_all()
 
     def _start_part(self, idx0: int, out: str, sig: str):
         job = self.job
         assert job is not None
-        self._cur = idx0
-        self._cur_out = out
-        self._cur_sig = sig
-        self._cur_tmp = out + ".part.mp4"
-        self._stderr = ""
+        tmp = out + ".part.mp4"
         try:
-            os.remove(self._cur_tmp)
+            os.remove(tmp)
         except OSError:
             pass
         try:
@@ -198,86 +281,121 @@ class RenderManager(QObject):
             self._part_fail(idx0, "Folder hasil tidak bisa dibuat. Periksa izin folder.")
             return
 
-        self._pos = 0.0
-        self._cur_t0 = time.monotonic()
         seg = job.layout.segments[idx0]
-        self._cur_dur = max(0.001, seg[1] - seg[0])
+        dur = max(0.001, seg[1] - seg[0])
 
-        # lapisan PNG (teks + logo) digambar oleh Qt
-        logo = overlay.load_logo({"items": [{"kind": "image", "path": job.state.ov_path}]}) if job.state.ov_path else None
-        ov_img = overlay.render_overlay_image(job.state, idx0, job.layout.n, logo)
+        # lapisan transparan (teks + logo) digambar oleh Qt — pakai ulang bila sudah ada.
+        # disimpan sebagai BMP: ~3x lebih cepat ditulis daripada PNG dan ffmpeg
+        # membacanya sama saja (lapisan ini hanya file sementara per part).
         ov_png = job.ov_paths[idx0] if idx0 < len(job.ov_paths) else os.path.join(
-            str(config.tmp_dir()), f"ov_{os.getpid()}_{abs(hash((sig, idx0))) % 10 ** 9}.png")
-        if not ov_img.save(ov_png, "PNG"):
-            self._part_fail(idx0, "Tidak bisa menyiapkan tulisan untuk part ini. Coba lagi.")
-            return
+            str(config.tmp_dir()), f"ov_{os.getpid()}_{abs(hash((sig, idx0))) % 10 ** 9}.bmp")
+        if not (os.path.isfile(ov_png) and os.path.getsize(ov_png) > 0):
+            logo = overlay.load_logo({"items": [{"kind": "image", "path": job.state.ov_path}]}) if job.state.ov_path else None
+            ov_img = overlay.render_overlay_image(job.state, idx0, job.layout.n, logo)
+            if not ov_img.save(ov_png, "BMP"):
+                self._part_fail(idx0, "Tidak bisa menyiapkan tulisan untuk part ini. Coba lagi.")
+                return
 
         args = fu.build_render_args(self.ffmpeg, job.state, seg, idx0, job.layout.n, ov_png,
-                                    self._cur_tmp, self.encoder, self.threads)
+                                    tmp, self.encoder, self.threads)
 
         proc = QProcess(self)
-        self._proc = proc
-        proc.readyReadStandardOutput.connect(self._read_progress)
-        proc.readyReadStandardError.connect(self._read_stderr)
-        self._proc_finished_guard = False
+        slot = _Slot(idx0=idx0, out=out, sig=sig, tmp=tmp, dur=dur, proc=proc,
+                     t0=time.monotonic())
+        self._slots[idx0] = slot
+        # penanda "part utama" untuk tampilan (yang paling awal mulai)
+        if self._cur is None:
+            self._cur = idx0
+            self._cur_dur = dur
+            self._cur_tmp = tmp
+            self._cur_out = out
+            self._cur_sig = sig
+            self._cur_t0 = slot.t0
+            self._pos = 0.0
+            self._proc = proc
+            self._stderr = ""
 
-        def _finished(code=None, status=None):
-            if self._proc_finished_guard:
-                return
-            self._proc_finished(code if code is not None else -1,
+        def on_out(_slot=slot):
+            self._read_progress(_slot)
+
+        def on_err(_slot=slot):
+            self._read_stderr(_slot)
+
+        def on_fin(code=-1, status=None, _slot=slot):
+            self._proc_finished(_slot, code if code is not None else -1,
                                 status if status is not None else QProcess.ExitStatus.CrashExit)
 
-        proc.finished.connect(_finished)
-        proc.errorOccurred.connect(self._proc_error)
+        def on_err2(err, _slot=slot):
+            if err == QProcess.ProcessError.FailedToStart:
+                self._proc_finished(_slot, -1, QProcess.ExitStatus.CrashExit)
+
+        proc.readyReadStandardOutput.connect(on_out)
+        proc.readyReadStandardError.connect(on_err)
+        proc.finished.connect(on_fin)
+        proc.errorOccurred.connect(on_err2)
         self.partStarted.emit(idx0 + 1, job.layout.n)
         proc.start(self.ffmpeg, args[1:])
         if not proc.waitForStarted(5000):
+            self._slots.pop(idx0, None)
+            try:
+                proc.deleteLater()
+            except Exception:
+                pass
             self._part_fail(idx0, "FFmpeg tidak bisa dijalankan. Pasang ulang aplikasi.")
             return
         set_below_normal(int(proc.processId() or 0))
         if self._paused:
-            self._pause_proc()
+            self._suspend_proc(proc)
 
     # --------------------------------------------------------------- proses
-    def _read_progress(self):
-        if self._proc is None:
+    def _read_progress(self, slot: "_Slot | None" = None):
+        slot = slot or self._slot_for_proc(self._proc)
+        if slot is None:
             return
-        data = bytes(self._proc.readAllStandardOutput()).decode("utf-8", "replace")
+        data = bytes(slot.proc.readAllStandardOutput()).decode("utf-8", "replace")
         for line in data.splitlines():
             line = line.strip()
             m = RE_TIME.match(line)
             if m:
                 try:
-                    self._pos = int(m.group(1)) / 1e6
+                    slot.pos = int(m.group(1)) / 1e6
                 except ValueError:
                     pass
-        self._emit_part_progress()
+        if slot.idx0 == self._cur:
+            self._pos = slot.pos
+        self._emit_part_progress(slot)
 
-    def _read_stderr(self):
-        if self._proc is None:
+    def _read_stderr(self, slot: "_Slot | None" = None):
+        slot = slot or self._slot_for_proc(self._proc)
+        if slot is None:
             return
-        self._stderr += bytes(self._proc.readAllStandardError()).decode("utf-8", "replace")
-        if len(self._stderr) > 8000:
-            self._stderr = self._stderr[-8000:]
+        slot.stderr += bytes(slot.proc.readAllStandardError()).decode("utf-8", "replace")
+        if len(slot.stderr) > 8000:
+            slot.stderr = slot.stderr[-8000:]
+        if slot.idx0 == self._cur:
+            self._stderr = slot.stderr
 
-    def _proc_error(self, err):
-        if self._proc is not None and err == QProcess.ProcessError.FailedToStart:
-            self._proc_finished(-1, QProcess.ExitStatus.CrashExit)
+    def _slot_for_proc(self, proc) -> "_Slot | None":
+        if proc is None:
+            return None
+        for sl in self._slots.values():
+            if sl.proc is proc:
+                return sl
+        return None
 
-    def _proc_finished(self, code, status, *_):
+    def _proc_finished(self, slot, code, status, *_):
         job = self.job
-        if job is None or self._cur is None or self._proc is None:
+        if job is None or not isinstance(slot, _Slot) or slot.done:
             return
-        proc = self._proc
-        self._proc = None
+        slot.done = True
+        self._slots.pop(slot.idx0, None)
         try:
-            proc.deleteLater()
+            slot.proc.deleteLater()
         except Exception:
             pass
-        self._proc_finished_guard = True
-        idx0 = self._cur
-        tmp = self._cur_tmp
-        out = self._cur_out
+        idx0 = slot.idx0
+        tmp = slot.tmp
+        out = slot.out
         # bersihkan lapisan PNG sementara part ini
         if idx0 < len(job.ov_paths):
             try:
@@ -290,28 +408,34 @@ class RenderManager(QObject):
                 os.remove(tmp)
             except OSError:
                 pass
-            self._cleanup_stop()
-            self._proc_finished_guard = False
+            if idx0 == self._cur:
+                self._reset_primary()
             return
 
         ok = (code == 0 and status == QProcess.ExitStatus.NormalExit and os.path.isfile(tmp)
               and os.path.getsize(tmp) > 0)
         if ok:
-            # pastikan durasi hasil masuk akal
             try:
                 os.replace(tmp, out)
             except OSError as e:
                 ok = False
-                self._stderr += f"\nreplace gagal: {e}"
+                slot.stderr += f"\nreplace gagal: {e}"
         if ok:
-            # kecepatan nyata
-            el = max(0.001, time.monotonic() - self._cur_t0)
-            seg = job.layout.segments[idx0]
-            dur = max(0.001, seg[1] - seg[0])
-            self._rate = dur / el if self._rate <= 0 else (self._rate * 0.6 + (dur / el) * 0.4)
+            el = max(0.001, time.monotonic() - slot.t0)
+            dur = slot.dur
+            # kecepatan nyata yang relevan untuk sisa waktu adalah throughput
+            # (durasi selesai / waktu), bukan kecepatan satu proses saat paralel
+            conc = max(1, len(self._slots) + 1)
+            inst = dur / el * conc
+            if self._rate <= 0:
+                self._rate = inst
+            else:
+                self._rate = self._rate * 0.6 + inst * 0.4
             self._parts_done += 1
             self._done_idx.add(idx0)
             self._done_units += dur
+            if idx0 == self._cur:
+                self._reset_primary()
             self.partFinished.emit(idx0 + 1, "ok", "")
             self._advance()
         else:
@@ -320,25 +444,53 @@ class RenderManager(QObject):
                     os.remove(tmp)
             except OSError:
                 pass
-            msg = friendly_ffmpeg_error(self._stderr, code if isinstance(code, int) else 0)
-            if "amf" in self._stderr.lower() or self.encoder == "h264_amf":
+            msg = friendly_ffmpeg_error(slot.stderr, code if isinstance(code, int) else 0)
+            if self.encoder == "h264_amf":
                 # encoder AMD gagal: pindah ke libx264 lalu ulangi part ini
-                if self.encoder == "h264_amf":
-                    self.encoder = "libx264"
-                    self.encoderReady.emit(self.encoder)
-                    self._set_status("running")
-                    self._start_part(idx0, out, self._cur_sig)
-                    return
+                self.encoder = "libx264"
+                self._update_threads()
+                self.encoderReady.emit(self.encoder)
+                self._set_status("running")
+                if idx0 == self._cur:
+                    self._reset_primary()
+                self._start_part(idx0, out, slot.sig)
+                return
+            if idx0 == self._cur:
+                self._reset_primary()
             self._part_fail(idx0, msg)
 
+    def _reset_primary(self):
+        """Part utama selesai: tunjuk slot berikutnya (kalau ada) sebagai utama."""
+        self._cur = None
+        self._cur_dur = 0.0
+        self._cur_tmp = ""
+        self._cur_out = ""
+        self._cur_sig = ""
+        self._proc = None
+        self._pos = 0.0
+        self._stderr = ""
+        for idx0, sl in sorted(self._slots.items()):
+            self._cur = idx0
+            self._cur_dur = sl.dur
+            self._cur_tmp = sl.tmp
+            self._cur_out = sl.out
+            self._cur_sig = sl.sig
+            self._cur_t0 = sl.t0
+            self._pos = sl.pos
+            self._proc = sl.proc
+            self._stderr = sl.stderr
+            break
+
     def _advance(self):
-        job = self.job
-        if job is None:
+        if self.job is None:
             return
         QTimer.singleShot(10, self._after_advance)
 
     def _after_advance(self):
-        self._proc_finished_guard = False
+        if self._canceling:
+            return
+        if not self._slots:
+            self._cur = None
         self._run_next()
 
     def _part_fail(self, idx0: int, msg: str):
@@ -365,40 +517,58 @@ class RenderManager(QObject):
         self._paused = not self._paused
         if self._paused:
             self._set_status("paused")
-            self._pause_proc()
+            for sl in list(self._slots.values()):
+                self._suspend_proc(sl.proc)
         else:
             self._set_status("running")
-            self._resume_proc()
+            for sl in list(self._slots.values()):
+                self._resume_proc(sl.proc)
         self._emit_overall()
 
-    def _pause_proc(self):
-        if self._proc is not None and self._proc.processId():
-            try:
-                import psutil
-                psutil.Process(int(self._proc.processId())).suspend()
-            except Exception:
-                pass
+    def _suspend_proc(self, proc):
+        if proc is None or not proc.processId():
+            return
+        try:
+            import psutil
+            psutil.Process(int(proc.processId())).suspend()
+        except Exception:
+            pass
 
-    def _resume_proc(self):
-        if self._proc is not None and self._proc.processId():
-            try:
-                import psutil
-                psutil.Process(int(self._proc.processId())).resume()
-            except Exception:
-                pass
+    def _resume_proc(self, proc):
+        if proc is None or not proc.processId():
+            return
+        try:
+            import psutil
+            psutil.Process(int(proc.processId())).resume()
+        except Exception:
+            pass
 
     def stop(self, emit: bool = True):
         """Batalkan render sekarang juga (aman dipanggil walau status bukan running)."""
-        # pastikan proses ffmpeg yang mungkin masih hidup ikut dimatikan
+        # Tandai semua slot selesai dan `_canceling` SEBELUM mematikan proses:
+        # sinyal finished dari proses yang di-kill bisa datang langsung di dalam
+        # _kill_proc (waitForFinished) dan tidak boleh dianggap part gagal
+        # (dulu itu memicu _advance -> _run_next yang memulai part baru).
+        self._canceling = True
+        slots = list(self._slots.values())
+        self._slots = {}
+        for sl in slots:
+            sl.done = True
+        for sl in slots:
+            self._kill_proc(sl.proc)
+            try:
+                os.remove(sl.tmp)
+            except OSError:
+                pass
         stale = self._proc
         self._proc = None
-        if stale is not None:
+        if stale is not None and all(sl.proc is not stale for sl in slots):
             self._kill_proc(stale)
         if self._status not in ("running", "paused"):
+            self._canceling = False
             self._tick_timer.stop()
             self._remove_tmp()
             return
-        self._canceling = True
         self._paused = False
         self._remove_tmp()
         self._cleanup_stop()
@@ -437,7 +607,6 @@ class RenderManager(QObject):
             pass
         self._cur_tmp = ""
 
-
     def _cleanup_stop(self):
         self._canceling = False
         self._tick_timer.stop()
@@ -446,22 +615,32 @@ class RenderManager(QObject):
         self._cur = None
         self._cur_tmp = ""
         self._done_idx = set()
+        self._slots = {}
         if self.job is not None:
             self.job.order = []
         self._set_status("canceled")
 
     # ------------------------------------------------------------- progres
-    def _emit_part_progress(self):
-        if self.job is None or self._cur is None:
+    def _emit_part_progress(self, slot: "_Slot | None" = None):
+        if self.job is None:
             return
-        frac = max(0.0, min(1.0, self._pos / self._cur_dur if self._cur_dur > 0 else 0.0))
-        self.progress.emit(self._cur + 1, self.job.layout.n, frac)
+        if slot is None:
+            if self._cur is None:
+                return
+            slot = self._slots.get(self._cur)
+            if slot is None:
+                return
+        frac = max(0.0, min(1.0, slot.pos / slot.dur if slot.dur > 0 else 0.0))
+        self.progress.emit(slot.idx0 + 1, self.job.layout.n, frac)
 
     def _eta_seconds(self) -> float:
         if self.job is None or self._rate <= 0:
             return 0.0
-        pos = min(self._pos, self._cur_dur) if self._cur is not None else 0.0
-        remaining_units = max(0.0, self._total_units - self._done_units - pos)
+        # jumlah semua posisi part yang sedang berjalan (paralel)
+        running = sum(min(sl.pos, sl.dur) for sl in self._slots.values())
+        if not self._slots and self._cur is not None:
+            running = min(self._pos, self._cur_dur)
+        remaining_units = max(0.0, self._total_units - self._done_units - running)
         return remaining_units / self._rate
 
     def _emit_overall(self):
@@ -472,7 +651,11 @@ class RenderManager(QObject):
         n = self.job.layout.n
         # jangan pernah melaporkan 100% selama masih ada part yang belum selesai
         # (posisi ffmpeg bisa melewati durasi segmen sesaat sebelum proses ditutup)
-        pos = min(self._pos, self._cur_dur) if self._cur is not None else 0.0
+        if self._slots:
+            # semua part yang berjalan (paralel) ikut dihitung
+            pos = sum(min(sl.pos, sl.dur) for sl in self._slots.values())
+        else:
+            pos = min(self._pos, self._cur_dur) if self._cur is not None else 0.0
         done = self._done_units + pos
         pct = 100.0 * done / self._total_units if self._total_units > 0 else 0.0
         pct = max(0.0, min(99.0, pct))
@@ -536,7 +719,7 @@ def prepare_job(project_id: int, state: ProjectState, layout: Layout, out_dir: s
     paths = [os.path.join(out_dir, part_filename(state, i + 1, n)) for i in range(n)]
     sigs = [render_signature(state, layout, i) for i in range(n)]
     tmp = str(config.tmp_dir())
-    ov_paths = [os.path.join(tmp, f"ov_{os.getpid()}_{abs(hash((project_id, sigs[i], i))) % 10 ** 9}.png")
+    ov_paths = [os.path.join(tmp, f"ov_{os.getpid()}_{abs(hash((project_id, sigs[i], i))) % 10 ** 9}.bmp")
                 for i in range(n)]
     job = RenderJob(project_id=project_id, state=state, layout=layout, out_dir=out_dir,
                     paths=paths, signatures=sigs, order=list(range(n)), ov_paths=ov_paths)

@@ -102,7 +102,8 @@ def main(argv=None) -> int:
     db = Database(config.db_path())
     render = RenderManager()
     try:
-        render.setup()
+        # uji encoder (AMD/libx264) di thread latar: jendela tidak perlu menunggu
+        render.setup_async()
     except Exception:
         pass
 

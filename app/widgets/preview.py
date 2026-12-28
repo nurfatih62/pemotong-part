@@ -264,7 +264,13 @@ class PreviewCanvas(QWidget):
         p.save()
         p.translate(cr.x(), cr.y())
         p.scale(k, k)
-        geos = overlay.item_geometry(spec, self.logo)
+        gkey = self._geom_key(spec)
+        if self._cache.get("geokey") == gkey and "geos" in self._cache:
+            geos = self._cache["geos"]
+        else:
+            geos = overlay.item_geometry(spec, self.logo)
+            self._cache["geos"] = geos
+            self._cache["geokey"] = gkey
         for g in geos:
             if g.id == self._sel:
                 pen = QPen(QColor(255, 255, 255, 235))
@@ -284,6 +290,15 @@ class PreviewCanvas(QWidget):
                          g.hit.width() * k, g.hit.height() * k)
             self._hits.append((g.id, hit))
         p.end()
+
+    def _geom_key(self, spec: dict) -> tuple:
+        """Kunci isi spec untuk cache geometri overlay (id() tidak aman: bisa dipakai ulang)."""
+        items = tuple(
+            (it.get("id"), it.get("kind"), it.get("x"), it.get("y"), it.get("px"),
+             it.get("width"), tuple(it.get("lines") or ()))
+            for it in spec.get("items", [])
+        )
+        return (spec.get("w"), spec.get("h"), spec.get("font"), items, id(self.logo))
 
     def _compose_base(self, spec: dict, cw: int, ch: int, dpr: float) -> QImage:
         img = QImage(int(cw * dpr), int(ch * dpr), QImage.Format.Format_ARGB32_Premultiplied)

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from string import Template
 
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QFont, QPalette
 
 from . import config
 
@@ -28,7 +28,11 @@ _current_name = "light"
 _ui_family = config.UI_FONT_FAMILY
 
 _QSS = Template("""
-* { font-family: $sym; }
+/* Font keluarga dipasang lewat app.setFont() (lihat apply_theme), TIDAK lewat QSS:
+   deklarasi font-family di QSS (apalagi dengan pemilih "*" atau daftar beberapa
+   keluarga) memaksa Qt memuat semua font cadangan saat widget teks pertama kali
+   dibuat, sehingga aplikasi ~0,5 detik lebih lambat dibuka. Glyph simbol (✂ ✓ ↶)
+   tetap muncul lewat font fallback Qt / Segoe UI Symbol. */
 QWidget { font-size: 19px; color: $ink; }
 QMainWindow, QDialog, QWidget#root, QWidget#panelBody, QWidget#scrollBody, QWidget#leftCol, QWidget#stageCol {
     background: $paper;
@@ -200,21 +204,9 @@ QLabel#dlgBody { font-size: 19px; color: $ink; }
 """)
 
 
-# Daftar font: Atkinson Hyperlegible dulu (font utama), lalu font simbol cadangan
-# supaya tanda seperti ✂ ✓ ↶ tetap muncul.
-def _font_stack(family: str) -> str:
-    names = [family, "Segoe UI Symbol", "Segoe UI Emoji", "Segoe UI"]
-    seen, out = set(), []
-    for n in names:
-        if n and n not in seen:
-            seen.add(n)
-            out.append("'%s'" % n.replace("'", ""))
-    return ", ".join(out)
-
-
 def build_qss(p: dict, font: str) -> str:
-    return _QSS.substitute(p, font=font, sym=_font_stack(font))
-
+    # `font`/`sym` tetap diterima agar tanda tangan fungsi tidak berubah.
+    return _QSS.substitute(p, font=font, sym=font)
 
 def apply_theme(app, name: str | None = None, ui_family: str | None = None) -> str:
     """Terapkan tema ke QApplication. name: 'light' / 'dark' / None (ikut sistem)."""
@@ -253,9 +245,11 @@ def apply_theme(app, name: str | None = None, ui_family: str | None = None) -> s
     app.setPalette(pal)
     app.setStyleSheet(build_qss(p, _ui_family))
     try:
-        f = app.font()
-        f.setFamilies([_ui_family, "Segoe UI Symbol", "Segoe UI Emoji", "Segoe UI"])
-        app.setFont(f)
+        # satu keluarga saja: daftar keluarga (setFamilies) di font aplikasi juga
+        # memicu lambatnya pembuatan widget teks pertama (lihat komentar di QSS).
+        fb = QFont(_ui_family)
+        fb.setPixelSize(app.font().pixelSize() or 15)
+        app.setFont(fb)
     except Exception:
         pass
     return name

@@ -142,14 +142,14 @@ def probe_video(path: str, ffprobe: str | None = None, timeout: int = 40) -> dic
 
 
 # ---------------------------------------------------------------- encoder
-AMF_ARGS = ["-c:v", "h264_amf", "-quality", "balanced", "-rc", "vbr_peak",
+AMF_ARGS = ["-c:v", "h264_amf", "-quality", "speed", "-rc", "vbr_peak",
             "-b:v", "6M", "-maxrate", "8M", "-bufsize", "16M", "-pix_fmt", "yuv420p"]
 
 
 def encoder_args(encoder: str, threads: int) -> list[str]:
     if encoder == "h264_amf":
         return list(AMF_ARGS)
-    return ["-c:v", "libx264", "-preset", "medium", "-crf", "20", "-maxrate", "8M",
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-maxrate", "8M",
             "-bufsize", "16M", "-pix_fmt", "yuv420p", "-profile:v", "high",
             "-threads", str(max(1, int(threads)))]
 
@@ -179,14 +179,14 @@ def build_render_args(ffmpeg: str, state: ProjectState, seg: tuple, idx0: int, n
     W, H = canvas_size(state)
     fps = video_fps_str(state)
     vw, vh = video_dims(state)
-    hold = f"{dur + 1.0:.3f}"
+    hold = f"{dur + 0.2:.3f}"
     color_hex = "0x" + state.color.lstrip("#").lower()
 
     args = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostats", "-y",
             "-ss", f"{float(start):.3f}", "-t", f"{dur:.3f}", "-i", state.video_path,
             "-i", overlay_png]
     fit = (f"scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1")
-    loop = ["-loop", "1", "-framerate", fps, "-t", hold]
+    loop = ["-loop", "1", "-framerate", "1", "-t", hold]
     tail = "[comp][1:v]overlay=0:0,format=yuv420p[vout]"
     graph = ""
 
