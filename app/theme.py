@@ -92,7 +92,6 @@ QPushButton#hdrBtn:focus { color: $ink; background: $soft; border: 0; }
 QPushButton#hdrBtn[on="true"] { color: $ink; border-bottom: 4px solid $accent; padding-bottom: 4px; }
 QPushButton#hdrBtn:disabled { color: $disabled; }
 QLabel#appTitle { font-size: 21px; font-weight: 700; padding: 14px 0; }
-QLabel#appTitle > span { color: $accent; }
 QLabel#savedPill { font-size: 14px; border: 1px solid $line; border-radius: 12px; padding: 4px 12px; color: $ink; }
 
 QPushButton#stepBtn {

@@ -10,6 +10,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
@@ -429,7 +430,8 @@ def snap_cuts_to_silence(cuts: list, intervals: list, total: float,
     for c in sorted(out):
         c = _clamp(c, 0.05, total - 0.05)
         if not clean or c - clean[-1] >= min_gap:
-            if total - c >= min_gap or total - c >= 0.02:
+            # jarak ke akhir video juga harus cukup supaya part terakhir tidak terlalu pendek
+            if total - c >= max(min_gap, 0.02):
                 clean.append(round(c, 3))
     return clean, moved
 
@@ -485,22 +487,30 @@ def part_label(idx0: int, n: int) -> str:
 def caption_text(state: ProjectState, part_idx: int, n: int) -> str:
     """Caption siap tempel: judul, season, episode, nomor part, hashtag."""
     head = title_plain(state)
-    body = f"Part {part_idx}"
-    core = " ".join(x for x in (head, body) if x)
+    # title_plain sudah memuat "S1 E2" untuk Serial; tinggal tambah nomor part
+    core = " ".join(x for x in (head, f"Part {part_idx}") if x)
     return f"{core} #fyp #part{part_idx}"
 
 
 # -------------------------------------------------------------------- berkas
 _ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL"}
 
 
 def safe_title(title: str) -> str:
     t = (title or "").replace("\n", " ").replace("\t", " ")
+    # buang karakter format tak terlihat (mis. RTL override) yang bisa mengacaukan nama file
+    t = "".join(ch for ch in t if unicodedata.category(ch) not in ("Cf", "Cc"))
     t = _ILLEGAL.sub("", t)
     t = re.sub(r"\s+", " ", t).strip(" .")
     if len(t) > 80:
         t = t[:80].rstrip(" .")
-    return t or "Video"
+    if not t:
+        return "Video"
+    # nama perangkat yang dilarang Windows: CON, PRN, AUX, NUL, COM1-9, LPT1-9
+    if t.upper() in _RESERVED_NAMES or re.fullmatch(r"(COM|LPT)[1-9]", t.upper()):
+        t = t + "_"
+    return t
 
 
 def default_out_root() -> Path:
@@ -567,7 +577,9 @@ def human_duration(seconds: float) -> str:
     h, rem = divmod(s, 3600)
     m, sec = divmod(rem, 60)
     if h:
-        return f"{h} jam {m} menit" if m else f"{h} jam"
+        if m:
+            return f"{h} jam {m} menit"
+        return f"{h} jam" if sec == 0 else f"{h} jam {sec} detik"
     if m:
         return f"{m} menit {sec} detik" if sec else f"{m} menit"
     return f"{sec} detik"

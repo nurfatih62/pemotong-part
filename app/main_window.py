@@ -136,7 +136,13 @@ class MainWindow(QMainWindow):
         self.theme_btn.setObjectName("hdrBtn")
         self.theme_btn.setToolTip("Ganti mode terang atau gelap")
         self.theme_btn.setAccessibleName("Ganti mode terang atau gelap")
-        for b in (self.undo_btn, self.redo_btn, self.tab_edit, self.tab_hist, self.theme_btn):
+        self.silent_btn = QPushButton("Senyap", self.header)
+        self.silent_btn.setObjectName("hdrBtn")
+        self.silent_btn.setCheckable(True)
+        self.silent_btn.setChecked(self.silent)
+        self.silent_btn.setToolTip("Mode senyap: pakai lebih sedikit core supaya kipas tidak berisik")
+        self.silent_btn.setAccessibleName("Mode senyap")
+        for b in (self.undo_btn, self.redo_btn, self.tab_edit, self.tab_hist, self.theme_btn, self.silent_btn):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             hl.addWidget(b)
         rl.addWidget(self.header)
@@ -234,6 +240,7 @@ class MainWindow(QMainWindow):
         self.tab_edit.clicked.connect(lambda: self._show_page("edit"))
         self.tab_hist.clicked.connect(lambda: self._show_page("history"))
         self.theme_btn.clicked.connect(self._toggle_theme)
+        self.silent_btn.toggled.connect(self._on_silent_toggled)
         self.history.openProject.connect(self._open_project)
         self.history.resumeProject.connect(self._show_page_edit)
         self.history.deleteProject.connect(self._delete_project)
@@ -258,6 +265,8 @@ class MainWindow(QMainWindow):
         narrow = getattr(self, "_narrow", False)
         self.theme_btn.setText(("Terang" if narrow else "Mode terang") if name == "dark"
                                else ("Gelap" if narrow else "Mode gelap"))
+        if hasattr(self, "silent_btn"):
+            self.silent_btn.setText("🔇" if narrow else "Senyap")
         self.saved_lbl.setVisible(not narrow)
         self.app_title.setText("✂" if narrow else "✂ Pemotong Part")
         # terapkan ulang gaya kustom yang memakai warna
@@ -273,6 +282,18 @@ class MainWindow(QMainWindow):
         self._apply_theme(pref)
         self.db.meta_set("theme", pref)
 
+    def _on_silent_toggled(self, on: bool):
+        self.silent = bool(on)
+        try:
+            self.db.meta_set("silent", "1" if self.silent else "0")
+        except Exception:
+            pass
+        self.render.silent_mode = self.silent
+        self.render._update_threads()
+        self.toast.show_text(
+            "Mode senyap aktif: render memakai lebih sedikit core." if self.silent
+            else "Mode senyap dimatikan.", 3000)
+
     def _on_encoder(self, enc: str):
         self._encoder_name = enc
 
@@ -286,6 +307,10 @@ class MainWindow(QMainWindow):
         e.ignore()
 
     def dropEvent(self, e):
+        if self._export_active:
+            # video tidak boleh diganti saat render sedang berjalan
+            e.ignore()
+            return
         for u in e.mimeData().urls():
             if u.isLocalFile() and self._is_video_ext(u.toLocalFile()):
                 self._show_page("edit")
@@ -346,6 +371,12 @@ class MainWindow(QMainWindow):
             w.setFocus(Qt.FocusReason.TabFocusReason)
 
     # ============================================================== refresh
+    def _set_export_chrome(self, active: bool):
+        """Kunci/buka tab header dan tombol undo selama export berlangsung."""
+        self.tab_edit.setEnabled(not active)
+        self.tab_hist.setEnabled(not active)
+        self._update_undo_buttons()
+
     def _refresh_all(self):
         self.layout = compute_layout(self.state)
         n = self.layout.n
@@ -355,6 +386,7 @@ class MainWindow(QMainWindow):
             self.state.part = 1
         self.left_col.load(self.state)
         self.left_col.show_step(self.state.step)
+        self.preview_panel.set_safe_visible(bool(self.state.safe) and self.state.step == 4)
         self._refresh_step_extras()
         self.preview_panel.update_content(self.state, self.layout, self.state.part - 1)
         self._update_undo_buttons()
@@ -471,7 +503,7 @@ class MainWindow(QMainWindow):
     def _sync_state_from_ui(self):
         L = self.left_col
         s = self.state
-        s.title = L.title_edit.text().strip() or "Judul Video"
+        s.title = L.title_edit.text().strip()
         s.kind = L.kind_dd.value()
         s.season = int(L.season_spin.value())
         s.episode = int(L.episode_spin.value())
@@ -555,12 +587,20 @@ class MainWindow(QMainWindow):
     def _thumb_done(self, path: str, pid: int):
         self._thumb_busy = False
         if path:
+            self._thumb_tries = 0
             try:
                 self.db.set_thumb(pid, path)
             except Exception:
                 pass
             if self.stack.currentWidget() is self.history:
                 self._refresh_history()
+        else:
+            # gagal membuat sampul: coba lagi saat autosave berikutnya (maks 3x)
+            tries = getattr(self, "_thumb_tries", 0) + 1
+            self._thumb_tries = tries
+            if tries <= 3:
+                QTimer.singleShot(2500 * tries, lambda: self._ensure_thumb(pid, self.state)
+                                  if self.project_id == pid and not self._thumb_busy else None)
 
     def _autosave(self):
         """Simpan otomatis 0,5 detik setelah perubahan terakhir."""
@@ -570,6 +610,8 @@ class MainWindow(QMainWindow):
             n = self.layout.n
             if self.project_id is None:
                 if is_pristine(s) and not s.video_path:
+                    self._set_saved("Simpan otomatis aktif")
+                    self._saved_pending = False
                     return
                 self.project_id = self.db.create_project(s, "draft", out_dir, n)
             else:
@@ -626,7 +668,15 @@ class MainWindow(QMainWindow):
         s.cuts = None
         s.part = 1
         self._silence_cache = None
+        # hasil render proyek ini hanya berlaku untuk video yang sama; kalau ganti
+        # video, baris render lama di DB juga dibuang supaya tidak dirender ulang
+        # dengan signature yang sudah tidak cocok.
         self.renders = {}
+        if self.project_id is not None:
+            try:
+                self.db.clear_renders(self.project_id)
+            except Exception:
+                pass
         self._export_failed = []
         self._undo.clear()
         self._redo.clear()
@@ -653,6 +703,16 @@ class MainWindow(QMainWindow):
                 s.video_meta = dict(s.video_meta or {})
                 s.video_meta["duration"] = 0.0
                 self.left_col.set_note("File videonya sudah tidak ada. Pilih ulang filenya di langkah 1.")
+            else:
+                # file kembali: baca ulang metadata supaya durasi pulih
+                try:
+                    meta = fu.probe_video(s.video_path)
+                    s.video_meta = dict(meta)
+                    self.preview_panel.load_video(s.video_path, meta["duration"],
+                                                  meta.get("fps") or 30)
+                    self.left_col.set_note("File video ditemukan lagi. Video siap dipotong.")
+                except Exception:
+                    self.left_col.set_note("File videonya ada, tapi tidak bisa dibaca. Pilih ulang filenya.")
             self._refresh_all()
 
     def _check_video_file(self, quiet: bool = False) -> bool:
@@ -780,6 +840,8 @@ class MainWindow(QMainWindow):
         self.state.silence = bool(on)
         if on:
             self._silence_timer.start()
+        else:
+            self._silence_timer.stop()
         self._on_user_change()
 
     def _on_safe_toggled(self, on: bool):
@@ -904,8 +966,13 @@ class MainWindow(QMainWindow):
             pass
 
         # proyek + render lama
-        if self.project_id is None:
-            self.project_id = self.db.create_project(s, "rendering", out_dir, n)
+        prev_status = None
+        new_project = self.project_id is None
+        if new_project:
+            self.project_id = self.db.create_project(s, "draft", out_dir, n)
+        else:
+            info = self.db.get_project(self.project_id)
+            prev_status = (info or {}).get("status")
         self.db.save_state(self.project_id, s, "rendering", out_dir, n)
         job = prepare_job(self.project_id, s, self.layout, out_dir)
         need_parts, skip_parts = parts_to_render(job, self.renders)
@@ -924,7 +991,12 @@ class MainWindow(QMainWindow):
                     f"{len(existing_paths)} file hasil dengan nama yang sama sudah ada di folder:\n{out_dir}\n\n"
                     f"{names}{more}\n\nTimpa file itu dengan hasil yang baru?",
                     "Timpa file", "Jangan timpa", danger=False):
-                self.db.set_status(self.project_id, "draft")
+                if new_project:
+                    # proyek baru yang batal: jangan tinggalkan sisa di Riwayat
+                    self.db.delete_project(self.project_id)
+                    self.project_id = None
+                else:
+                    self.db.set_status(self.project_id, prev_status or "draft")
                 return
             overwrite_existing = True
 
@@ -932,11 +1004,16 @@ class MainWindow(QMainWindow):
             self._export_finished_no_work()
             return
 
+        # part yang belum selesai tapi sudah punya file -> timpa
+        if overwrite_existing:
+            pass
+
         job.order = [p - 1 for p in need_parts]
         self._export_job = job
         self._export_failed = []
         self._export_active = True
         self._skip_parts = skip_parts
+        self._last_pct = 0.0
         self.render.silent_mode = self.silent
         self.render._update_threads()
         self.export_view.reset()
@@ -945,6 +1022,7 @@ class MainWindow(QMainWindow):
         self._export_cur_idx = need_parts[0] - 1
         self._show_export_part(self._export_cur_idx)
         self._show_page("export")
+        self._set_export_chrome(True)
         self.left_col.set_export_state(True, False)
         self.left_col.set_failed_text("")
         self.left_col.set_retry_visible(False)
@@ -952,21 +1030,41 @@ class MainWindow(QMainWindow):
         self.preview_panel.stop()
         self.render.start(job, skip=set(skip_parts))
 
+    def _job_layout(self):
+        """Layout milik job export yang sedang berjalan (fallback ke layout utama)."""
+        job = self._export_job
+        return job.layout if job is not None else self.layout
+
+    def _job_state(self) -> ProjectState:
+        job = self._export_job
+        return job.state if job is not None else self.state
+
     def _show_export_part(self, idx0: int):
-        st = ProjectState.from_dict(self.state.to_dict())
+        lay = self._job_layout()
+        js = self._job_state()
+        st = ProjectState.from_dict(js.to_dict())
         st.selected = ""
+        if not (0 <= idx0 < len(lay.segments)):
+            return
         # gambar contoh untuk latar buram
-        seg = self.layout.segments[idx0]
-        if self.render.ffmpeg_ready and self.state.video_path:
-            self.render.request_preview_frame(self.state.video_path,
+        seg = lay.segments[idx0]
+        if self.render.ffmpeg_ready and js.video_path:
+            self.render.request_preview_frame(js.video_path,
                                               seg[0] + min(0.5, max(0.0, (seg[1] - seg[0]) / 3)))
-        self.export_view.preview.update_content(st, self.layout, idx0)
+        self.export_view.preview.update_content(st, lay, idx0)
         self.export_view.preview.set_part(seg[0], seg[1])
         self.export_view.preview.strip.clear_rendered()
 
     def _on_export_frame(self, img: QImage):
+        if not self._export_active or self._export_job is None:
+            return
+        idx = getattr(self, "_export_cur_idx", -1)
+        lay = self._job_layout()
+        if not (0 <= idx < len(lay.segments)):
+            return
         self.export_view.preview._static_frame = img
-        self.export_view.preview._static_key = (self.state.video_path, round(self.layout.segments[self._export_cur_idx][0], 2))
+        self.export_view.preview._static_key = (self._job_state().video_path,
+                                                 round(lay.segments[idx][0], 2))
         self.export_view.preview.canvas.set_frame(img)
 
     def _on_render_part_started(self, part_no: int, n: int):
@@ -974,19 +1072,19 @@ class MainWindow(QMainWindow):
         self._export_cur_idx = idx0
         self.export_view.set_part_status(part_no, n, "running")
         self.export_view.preview.strip.set_current(idx0)
-        seg = self.layout.segments[idx0]
         self._show_export_part(idx0)
 
     def _on_render_progress(self, part_no: int, n: int, frac: float):
         if not self._export_active or self._export_job is None:
             return
         # persen keseluruhan dihitung ulang dari bagian part yang selesai + pecahan part ini
-        lay = self.layout
+        lay = self._job_layout()
         total = sum(max(0.0, e - s) for s, e in lay.segments) or 1.0
-        done = sum(max(0.0, e - s) for i, (s, e) in enumerate(lay.segments)
-                   if i + 1 in getattr(self, "_skip_parts", []))
+        done = 0.0
         for i, (s, e) in enumerate(lay.segments):
-            if i + 1 in self.renders and self.renders[i + 1].get("status") == "ok":
+            if i + 1 in getattr(self, "_skip_parts", []):
+                done += max(0.0, e - s)
+            elif i + 1 in self.renders and self.renders[i + 1].get("status") == "ok":
                 done += max(0.0, e - s)
         idx0 = part_no - 1
         seg_dur = max(0.0, lay.segments[idx0][1] - lay.segments[idx0][0])
@@ -996,22 +1094,27 @@ class MainWindow(QMainWindow):
         self.export_view.set_progress(pct)
 
     def _on_render_overall(self, pct: float, title: str, detail: str):
+        pct = max(getattr(self, "_last_pct", 0.0), min(100.0, float(pct)))
         self._last_pct = pct
         if not self._export_active:
             return
         self.export_view.set_progress(pct, title, detail)
 
     def _on_render_part_finished(self, part_no: int, status: str, msg: str):
-        n = self.layout.n
+        job = self._export_job
+        if job is None:
+            return
+        n = job.layout.n
         self.export_view.set_part_status(part_no, n, status, msg)
         self.export_view.preview.strip.set_rendered(part_no - 1, status)
-        self.renders[part_no] = {
-            "status": status, "signature": self._export_job.signatures[part_no - 1],
-            "file_path": self._export_job.paths[part_no - 1], "error": msg,
-        }
         try:
-            self.db.set_render(self.project_id, part_no, self._export_job.signatures[part_no - 1],
-                               self._export_job.paths[part_no - 1], status, msg)
+            sig = job.signatures[part_no - 1]
+            path = job.paths[part_no - 1]
+        except IndexError:
+            return
+        self.renders[part_no] = {"status": status, "signature": sig, "file_path": path, "error": msg}
+        try:
+            self.db.set_render(self.project_id, part_no, sig, path, status, msg)
         except Exception:
             pass
         if status == "fail":
@@ -1037,7 +1140,8 @@ class MainWindow(QMainWindow):
     def _on_render_finished(self, failed: list):
         self._export_active = False
         self._export_failed = list(failed)
-        n = self.layout.n
+        job = self._export_job
+        n = job.layout.n if job is not None else self.layout.n
         ok = n - len(failed)
         if failed:
             title = "Selesai dengan catatan"
@@ -1057,7 +1161,7 @@ class MainWindow(QMainWindow):
                 + (" …" if len(failed) > 20 else "") + ". Periksa pesan lalu tekan Coba lagi.")
         else:
             self.left_col.set_failed_text("")
-        self._update_undo_buttons()
+        self._set_export_chrome(False)
         # simpan status akhir
         if self.project_id is not None:
             done = sum(1 for r in self.renders.values() if r.get("status") == "ok")
@@ -1069,11 +1173,12 @@ class MainWindow(QMainWindow):
         self._refresh_step_extras()
         if not failed:
             self.toast.show_text("Semua video sudah jadi.", 5000)
-            QApplication.beep()
-            try:
-                QGuiApplication.alert(self, 0)
-            except Exception:
-                pass
+            if not self.silent:
+                QApplication.beep()
+                try:
+                    QGuiApplication.alert(self, 0)
+                except Exception:
+                    pass
 
     def _export_finished_no_work(self):
         self._export_active = False
@@ -1083,8 +1188,27 @@ class MainWindow(QMainWindow):
         self.export_view.set_progress(100.0, "Semua video sudah jadi",
                                       f"{n} part tersimpan di {output_dir(self.state)}")
         self.left_col.set_export_state(False)
+        self.left_col.set_retry_visible(False)
+        self.left_col.set_failed_text("")
+        self._set_export_chrome(False)
         self._show_page("export")
+        # semua part sudah jadi: pastikan status proyek Ikut "done"
+        if self.project_id is not None:
+            done = sum(1 for r in self.renders.values() if r.get("status") == "ok")
+            try:
+                self.db.set_status(self.project_id, "done", finished_parts=done, total_parts=n)
+                self.db.save_state(self.project_id, self.state, "done",
+                                   str(output_dir(self.state)), n, finished_parts=done)
+            except Exception:
+                pass
+        self._refresh_step_extras()
         self.toast.show_text("Semua part sudah jadi sebelumnya. Tidak perlu render ulang.", 4500)
+        if not self.silent:
+            QApplication.beep()
+            try:
+                QGuiApplication.alert(self, 0)
+            except Exception:
+                pass
 
     def _toggle_pause(self):
         if self._export_active:
@@ -1100,12 +1224,11 @@ class MainWindow(QMainWindow):
                 "Part yang sudah jadi tetap tersimpan. Part yang sedang dibuat akan dibuang.",
                 "Ya, batalkan", "Lanjutkan"):
             return
-        self.overlay.btnCancel.setEnabled(True)
-        self.overlay.btnCancel.setText("Batalkan")
         self.render.stop()
         self._export_active = False
         self.export_view.set_finished(False, "Dibatalkan", "Part yang sudah jadi tetap tersimpan.")
         self.left_col.set_export_state(False)
+        self._set_export_chrome(False)
         self._update_undo_buttons()
         if self.project_id is not None:
             done = sum(1 for r in self.renders.values() if r.get("status") == "ok")
@@ -1168,14 +1291,17 @@ class MainWindow(QMainWindow):
             data = {}
         st = ProjectState.from_dict(data)
         meta_ok = False
+        cached_meta = dict(st.video_meta or {})
         if st.video_path and os.path.isfile(st.video_path):
             try:
                 st.video_meta = fu.probe_video(st.video_path)
                 meta_ok = True
             except fu.ProbeError:
-                st.video_meta["duration"] = 0.0
+                # probe gagal (mis. file sedang dipakai): pakai info tersimpan
+                st.video_meta = cached_meta
+                meta_ok = float(cached_meta.get("duration") or 0) > 0
         elif st.video_path:
-            st.video_meta = dict(st.video_meta or {})
+            st.video_meta = cached_meta
             st.video_meta["duration"] = 0.0
         self.overlay.set_progress(70.0)
         QApplication.processEvents()
@@ -1225,10 +1351,16 @@ class MainWindow(QMainWindow):
         if not dialogs.ConfirmDialog.ask(
                 self, "Hapus dari riwayat?",
                 f"“{title}” akan dihapus dari riwayat. File video aslinya tidak ikut terhapus.\n\n"
-                "Kalau mau, kosongkan juga file hasilnya?",
+                "File hasil yang sudah jadi juga tidak dihapus.",
                 "Hapus dari riwayat", "Batal", danger=False):
             return
         self.db.delete_project(pid)
+        try:
+            thumb = config.thumbs_dir() / f"proj_{pid}.jpg"
+            if thumb.exists():
+                thumb.unlink()
+        except OSError:
+            pass
         if pid == self.project_id:
             self.project_id = None
             self.renders = {}
@@ -1266,7 +1398,6 @@ class MainWindow(QMainWindow):
 
     # ============================================================== dialog
     def _error_dialog(self, title: str, body: str):
-        dialogs.ConfirmDialog.ask(self, title, body, "Mengerti", "", danger=False) if False else None
         from PySide6.QtWidgets import QMessageBox
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
@@ -1282,7 +1413,10 @@ class MainWindow(QMainWindow):
     def _on_ctrl_s(self):
         self._autosave_timer.stop()
         self._autosave()
-        self.toast.show_text("Tersimpan.")
+        if self.project_id is not None:
+            self.toast.show_text("Tersimpan.")
+        else:
+            self.toast.show_text("Belum ada yang perlu disimpan.", 2500)
 
     def _on_ctrl_o(self):
         if self._export_active:
@@ -1296,7 +1430,6 @@ class MainWindow(QMainWindow):
             return
         if self._typing():
             return
-        self.preview_panel.canvas.selected.emit("") if False else None
         if self.state.video_path:
             self.preview_panel.toggle_play()
 
@@ -1316,6 +1449,9 @@ class MainWindow(QMainWindow):
 
     # ============================================================== event
     def eventFilter(self, obj, ev):
+        if obj is self.page_edit and ev.type() == QEvent.Type.Resize:
+            self._apply_narrow()
+            return super().eventFilter(obj, ev)
         if ev.type() == QEvent.Type.KeyPress:
             w = QApplication.focusWidget()
             from PySide6.QtWidgets import QLineEdit, QAbstractSpinBox
@@ -1353,6 +1489,7 @@ class MainWindow(QMainWindow):
         self.tab_hist.setText("Riwayat")
         self.theme_btn.setText(("Terang" if narrow else "Mode terang") if self.theme_pref == "dark"
                                else ("Gelap" if narrow else "Mode gelap"))
+        self.silent_btn.setText("🔇" if narrow else "Senyap")
         self.saved_lbl.setVisible(not narrow)
         self.app_title.setText("✂" if narrow else "✂ Pemotong Part")
         lay = self.page_edit.layout()
@@ -1380,11 +1517,6 @@ class MainWindow(QMainWindow):
             self.preview_panel.setMinimumHeight(0)
             self.preview_panel.setMaximumHeight(16777215)
 
-    def eventFilter(self, obj, ev):
-        if obj is self.page_edit and ev.type() == QEvent.Type.Resize:
-            self._apply_narrow()
-        return super().eventFilter(obj, ev)
-
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self.overlay._refresh_geometry()
@@ -1399,6 +1531,8 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.render.stop()
+            # render sudah dibatalkan: jangan biarkan autosave menulis status "rendering"
+            self._export_active = False
         try:
             self._autosave_timer.stop()
             self._autosave()
@@ -1456,9 +1590,15 @@ class MainWindow(QMainWindow):
     def showEvent(self, e):
         super().showEvent(e)
         self._apply_narrow()
-        self._refresh_all()
-        self._show_page("edit")
-        if self.project_id is not None:
+        first = not getattr(self, "_shown_once", False)
+        self._shown_once = True
+        if first:
+            # hanya saat pertama kali tampil: refresh penuh + catatan pembuka.
+            # minimize/restore tidak boleh me-reset teks/daftar yang sedang dipilih.
+            self._refresh_all()
+            self._show_page("edit")
+        if self.project_id is not None and not getattr(self, "_shown_note_once", False):
+            self._shown_note_once = True
             st = self.state
             if st.video_path and not os.path.isfile(st.video_path):
                 QTimer.singleShot(300, lambda: self.left_col.set_note(

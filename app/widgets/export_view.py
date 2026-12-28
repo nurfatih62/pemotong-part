@@ -80,6 +80,7 @@ class ExportView(QWidget):
         body.addWidget(self.preview, 1)
         lay.addLayout(body, 1)
         self._pct = 0
+        self._finished = False
 
     def set_progress(self, pct: float, title: str = "", detail: str = ""):
         self._pct = max(0.0, min(100.0, pct))

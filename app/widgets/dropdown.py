@@ -78,7 +78,18 @@ class _Popup(QFrame):
             super().keyPressEvent(e)
 
     def ensureVisible(self, w: QWidget):
-        pass
+        # popup tumbuh sesuai isi; cukup pastikan item yang difokus kelihatan di layar
+        if w is None:
+            return
+        scr = QGuiApplication.screenAt(w.mapToGlobal(w.rect().center())) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        g = w.mapToGlobal(QPoint(0, 0))
+        if g.y() < avail.top():
+            self.move(self.x(), self.y() + (avail.top() - g.y()))
+        elif g.y() + w.height() > avail.bottom():
+            self.move(self.x(), self.y() - (g.y() + w.height() - avail.bottom()))
 
 
 class DropDown(QPushButton):

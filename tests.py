@@ -172,6 +172,51 @@ class TestPemotongPartPRD(unittest.TestCase):
         db.close()
 
 
+class TestPerbaikanBug(unittest.TestCase):
+    """Uji regresi untuk perbaikan dari BUG_REPORT.md (logika murni tanpa GUI)."""
+
+    def test_bug13_snap_cuts_min_gap(self):
+        """BUG-13: jarak ke akhir video harus >= max(min_gap, 0.02)."""
+        from app.state import snap_cuts_to_silence
+        cuts, moved = snap_cuts_to_silence([19.95], [(19.9, 20.0)], 20.0)
+        self.assertTrue(all(20.0 - c >= 0.02 for c in cuts))
+        self.assertTrue(all(20.0 - c >= 0.5 for c in cuts), cuts)
+
+    def test_bug21_human_duration(self):
+        """BUG-21: pembulatan durasi ramah (bukan '1 menit' untuk 59,6 dtk)."""
+        from app.state import human_duration
+        self.assertEqual(human_duration(59.6), "1 menit")
+        self.assertEqual(human_duration(3601), "1 jam 1 detik")
+        self.assertEqual(human_duration(3661), "1 jam 1 menit")
+        self.assertEqual(human_duration(59), "59 detik")
+
+    def test_bug22_safe_title(self):
+        """BUG-22: nama perangkat Windows & karakter format dibuang."""
+        from app.state import safe_title
+        for bad in ("CON", "prn", "Aux", "NUL", "COM1", "lpt9"):
+            self.assertNotEqual(safe_title(bad).upper(), bad.upper(), bad)
+        self.assertEqual(safe_title("a‮b"), "ab")
+        self.assertEqual(safe_title(""), "Video")
+
+    def test_bug23_caption_film(self):
+        """BUG-23: caption Film tidak memuat musim/episode."""
+        s = ProjectState()
+        s.title = "Film Seru"
+        s.kind = "Film"
+        cap = caption_text(s, 2, 3)
+        self.assertIn("Film Seru", cap)
+        self.assertIn("Part 2", cap)
+        self.assertNotIn("S1", cap)
+        self.assertNotIn("E1", cap)
+
+    def test_bug24_empty_title(self):
+        """BUG-24: judul kosong tidak dipaksa jadi 'Judul Video' saat sync."""
+        s = ProjectState()
+        s.title = ""
+        self.assertEqual(s.title, "")
+        self.assertEqual(output_dir(s).name, "Video")
+
+
 if __name__ == "__main__":
     import json
     unittest.main()

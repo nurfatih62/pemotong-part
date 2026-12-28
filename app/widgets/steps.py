@@ -200,6 +200,10 @@ class PartSpinBox(QSpinBox):
 
     def mousePressEvent(self, e):
         self._typing = ""
+        # klik mouse langsung di angka harus memindahkan fokus ke kotak ini,
+        # supaya ketikan angka berikutnya masuk ke sini (bukan ke kontrol lain)
+        if not self.hasFocus():
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
         super().mousePressEvent(e)
 
 
@@ -460,6 +464,8 @@ class StepsPanel(QWidget):
         order = ["blur", "color", "image", "none"]
         for i, m in enumerate(order):
             b = ModeButton(m, self.body)
+            # satu pilihan aktif: klik tombol lain otomatis melepas yang lama
+            b.setAutoExclusive(True)
             b.clicked.connect(lambda _=False, mm=m: self.bgModeClicked.emit(mm))
             grid.addWidget(b, i // 2, i % 2)
             self.mode_btns[m] = b
@@ -1018,17 +1024,29 @@ class StepsPanel(QWidget):
     def set_nudge_callback(self, cb):
         self._nudge_cb = cb
 
-    # ---- kontrol tambahan yang dibuat setelah _build_step2 (tombol hapus titik manual)
+    # ---- kontrol tambahan (tombol hapus titik manual) dibuat setelah _build_step2
     def _ensure_manual_reset(self):
         if hasattr(self, "manual_reset_btn"):
             return
-        b = QPushButton("Hapus titik manual (kembali ke pembagian otomatis)", self.pages[1])
+        page = self.pages[1]
+        b = QPushButton("Hapus titik manual (kembali ke pembagian otomatis)", page)
         b.setObjectName("delBtn")
         b.setMinimumHeight(44)
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(self.manualResetClicked.emit)
         b.setVisible(False)
-        self.pages[1].layout().insertWidget(2, b)
+        # sisipkan tepat di bawah info jumlah part (tidak bergantung angka indeks tetap)
+        lay = page.layout()
+        idx = -1
+        for i in range(lay.count()):
+            w = lay.itemAt(i).widget()
+            if w is self.parts_info:
+                idx = i + 1
+                break
+        if idx < 0:
+            lay.addWidget(b)
+        else:
+            lay.insertWidget(idx, b)
         self.manual_reset_btn = b
 
     def finalize(self):

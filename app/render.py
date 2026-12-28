@@ -85,6 +85,7 @@ class RenderManager(QObject):
         self._total_units = 0.0
         self._parts_done = 0
         self._parts_failed: list[int] = []
+        self._done_idx: set[int] = set()
         self._rate = 0.0           # detik video per detik (kecepatan nyata)
         self._cur_t0 = 0.0
         self._eta_deadline = 0.0
@@ -146,6 +147,7 @@ class RenderManager(QObject):
         self.stop(emit=False)
         self.job = job
         self._parts_failed = []
+        self._done_idx = set(skip or ())
         self._parts_done = 0
         self._canceling = False
         self._paused = False
@@ -308,6 +310,7 @@ class RenderManager(QObject):
             dur = max(0.001, seg[1] - seg[0])
             self._rate = dur / el if self._rate <= 0 else (self._rate * 0.6 + (dur / el) * 0.4)
             self._parts_done += 1
+            self._done_idx.add(idx0)
             self._done_units += dur
             self.partFinished.emit(idx0 + 1, "ok", "")
             self._advance()
@@ -385,45 +388,55 @@ class RenderManager(QObject):
                 pass
 
     def stop(self, emit: bool = True):
-        """Batalkan render sekarang juga."""
+        """Batalkan render sekarang juga (aman dipanggil walau status bukan running)."""
+        # pastikan proses ffmpeg yang mungkin masih hidup ikut dimatikan
+        stale = self._proc
+        self._proc = None
+        if stale is not None:
+            self._kill_proc(stale)
         if self._status not in ("running", "paused"):
-            self._proc = None
             self._tick_timer.stop()
+            self._remove_tmp()
             return
         self._canceling = True
         self._paused = False
-        if self._proc is not None:
-            proc = self._proc
-            self._proc = None
-            try:
-                pid = int(proc.processId() or 0)
-                if pid:
-                    try:
-                        import psutil
-                        ps = psutil.Process(pid)
-                        for ch in ps.children(recursive=True):
-                            try:
-                                ch.kill()
-                            except Exception:
-                                pass
-                        ps.kill()
-                    except Exception:
-                        pass
-                proc.kill()
-                proc.waitForFinished(2000)
-            except Exception:
-                pass
-            try:
-                proc.deleteLater()
-            except Exception:
-                pass
-        if self._cur_tmp:
-            try:
-                if os.path.isfile(self._cur_tmp):
-                    os.remove(self._cur_tmp)
-            except OSError:
-                pass
+        self._remove_tmp()
         self._cleanup_stop()
+
+    def _kill_proc(self, proc):
+        try:
+            pid = int(proc.processId() or 0)
+            if pid:
+                try:
+                    import psutil
+                    ps = psutil.Process(pid)
+                    for ch in ps.children(recursive=True):
+                        try:
+                            ch.kill()
+                        except Exception:
+                            pass
+                    ps.kill()
+                except Exception:
+                    pass
+            proc.kill()
+            proc.waitForFinished(2000)
+        except Exception:
+            pass
+        try:
+            proc.deleteLater()
+        except Exception:
+            pass
+
+    def _remove_tmp(self):
+        if not self._cur_tmp:
+            return
+        try:
+            if os.path.isfile(self._cur_tmp):
+                os.remove(self._cur_tmp)
+        except OSError:
+            pass
+        self._cur_tmp = ""
+
 
     def _cleanup_stop(self):
         self._canceling = False
@@ -432,6 +445,7 @@ class RenderManager(QObject):
         self._decoding = False
         self._cur = None
         self._cur_tmp = ""
+        self._done_idx = set()
         if self.job is not None:
             self.job.order = []
         self._set_status("canceled")
@@ -446,21 +460,36 @@ class RenderManager(QObject):
     def _eta_seconds(self) -> float:
         if self.job is None or self._rate <= 0:
             return 0.0
-        remaining_units = max(0.0, self._total_units - self._done_units - self._pos)
+        pos = min(self._pos, self._cur_dur) if self._cur is not None else 0.0
+        remaining_units = max(0.0, self._total_units - self._done_units - pos)
         return remaining_units / self._rate
 
     def _emit_overall(self):
         if self.job is None:
             return
         if not self.busy():
-            if self._status == "done":
-                return
             return
         n = self.job.layout.n
-        done = self._done_units + self._pos
+        # jangan pernah melaporkan 100% selama masih ada part yang belum selesai
+        # (posisi ffmpeg bisa melewati durasi segmen sesaat sebelum proses ditutup)
+        pos = min(self._pos, self._cur_dur) if self._cur is not None else 0.0
+        done = self._done_units + pos
         pct = 100.0 * done / self._total_units if self._total_units > 0 else 0.0
-        part_no = (self._cur + 1) if self._cur is not None else min(n, self._parts_done + 1)
-        remaining = max(0, n - self._parts_done - (1 if self._cur is not None else 0))
+        pct = max(0.0, min(99.0, pct))
+        # part yang sedang dikerjakan harus part yang benar-benar berjalan
+        if self._cur is not None:
+            part_no = self._cur + 1
+        else:
+            # tidak ada part berjalan: pakai part berikutnya yang belum selesai/gagal
+            sisa = [i + 1 for i in range(n)
+                    if (i + 1) not in self._parts_failed and i not in (self._done_idx or set())]
+            part_no = sisa[0] if sisa else n
+        # sisa nyata = part yang belum selesai dan belum gagal
+        selesai = set(self._done_idx or ())
+        belum = [i for i in range(n) if (i + 1) not in self._parts_failed and i not in selesai]
+        if self._cur is not None and self._cur in belum:
+            belum.remove(self._cur)
+        remaining = len(belum)
         title = f"Membuat video part {part_no} dari {n}"
         if self._status == "paused":
             title = "Dijeda — " + title
@@ -470,7 +499,9 @@ class RenderManager(QObject):
         eta = self._eta_seconds()
         if eta > 0:
             from .state import human_duration
-            bits.append(f"perkiraan sisa {human_duration(eta)}")
+            txt = human_duration(eta)
+            if txt != "0 detik":
+                bits.append(f"perkiraan sisa {txt}")
         self.overall.emit(pct, title, ", ".join(bits) if bits else "")
         self._emit_part_progress()
 
