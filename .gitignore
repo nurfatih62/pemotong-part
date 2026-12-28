@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Binary FFmpeg (unduh terpisah, taruh di bin/)
+bin/ffmpeg.exe
+bin/ffprobe.exe
+
+# Data lokal / output
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# OS / editor
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
